@@ -134,6 +134,7 @@ if ($method === 'GET') {
         $users = [
             ['id' => 1, 'full_name' => 'XDS System Administrator', 'email' => 'admin@xds.co.zw', 'role' => 'admin', 'organization' => 'Expert Decision Systems Zimbabwe', 'is_active' => 1, 'last_login_at' => null],
             ['id' => 2, 'full_name' => 'Credit Subscriber Demo', 'email' => 'client@xds.co.zw', 'role' => 'credit_user', 'organization' => 'UNTU Microfinance', 'is_active' => 1, 'last_login_at' => null],
+            ['id' => 3, 'full_name' => 'Inungu Support', 'email' => 'support@inungu.tech', 'role' => 'admin', 'organization' => 'Inungu Tech', 'is_active' => 1, 'last_login_at' => null],
         ];
     }
 

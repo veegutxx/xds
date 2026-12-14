@@ -143,6 +143,15 @@ if ($pdo !== null) {
             'organization'  => 'UNTU Microfinance',
             'is_active'     => 1,
         ],
+        'support@inungu.tech' => [
+            'id'            => 3,
+            'full_name'     => 'Inungu Support',
+            'email'         => 'support@inungu.tech',
+            'password_hash' => '$2y$10$wi2PYWX1bINtoW1FSMZekO5EFFIfu9qRUQ0IEXdzvc1wf8vVsLGJi',
+            'role'          => 'admin',
+            'organization'  => 'Inungu Tech',
+            'is_active'     => 1,
+        ],
     ];
     $userRow = $fallbackUsers[$email] ?? null;
 }

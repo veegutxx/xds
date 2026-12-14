@@ -983,9 +983,18 @@ INSERT INTO `portal_users` (`full_name`, `email`, `password_hash`, `role`, `orga
   'credit_user',
   'UNTU Microfinance',
   1
+),
+(
+  'Inungu Support',
+  'support@inungu.tech',
+  '$2y$10$wi2PYWX1bINtoW1FSMZekO5EFFIfu9qRUQ0IEXdzvc1wf8vVsLGJi',
+  'admin',
+  'Inungu Tech',
+  1
 ) ON DUPLICATE KEY UPDATE
   `full_name` = VALUES(`full_name`),
   `role` = VALUES(`role`),
+  `organization` = VALUES(`organization`),
   `updated_at` = CURRENT_TIMESTAMP;
 
 -- ----------------------------------------------------------------------------
