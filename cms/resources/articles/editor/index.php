@@ -106,6 +106,7 @@ $initials = $initials ?: 'AD';
           <div class="cms-nav-label">Workspace</div>
           <a href="<?= e(xds_url('cms/')) ?>" class="cms-nav-item"><i data-lucide="layout-grid"></i><span>Dashboard</span></a>
           <a href="<?= e(xds_url('cms/contact/')) ?>" class="cms-nav-item"><i data-lucide="inbox"></i><span>Contact &amp; Inquiries</span></a>
+          <a href="<?= e(xds_url('cms/billing/')) ?>" class="cms-nav-item"><i data-lucide="credit-card"></i><span>Billing &amp; Paynow</span></a>
         </div>
 
         <div class="cms-nav-group">

@@ -2299,6 +2299,219 @@ textarea.form-control {
 }
 
 /* ==========================================================================
+   Paynow Zimbabwe Checkout Modal & Payment Return Receipt
+   ========================================================================== */
+.paynow-modal-dialog {
+  max-width: 600px;
+}
+
+.paynow-currency-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--glass-border);
+}
+
+.paynow-bar-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--heading-color);
+}
+
+.paynow-pill-group {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.paynow-pill {
+  border: 1px solid var(--input-border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-weight: 700;
+  font-size: 0.82rem;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.paynow-pill.is-active {
+  background: var(--xds-indigo);
+  border-color: var(--xds-indigo);
+  color: #ffffff;
+}
+
+.paynow-service-desc {
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  margin: -6px 0 14px;
+}
+
+.paynow-total-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-sm);
+  background: rgba(154, 201, 59, 0.14);
+  border: 1px solid rgba(154, 201, 59, 0.45);
+}
+
+.paynow-total-strip span {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.paynow-total-strip strong {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 1.25rem;
+  color: var(--heading-color);
+}
+
+.paynow-express-panel {
+  padding: 18px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--glass-border);
+  margin-top: 14px;
+}
+
+.paynow-innbucks-box {
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px dashed var(--xds-indigo);
+  margin: 10px 0;
+  text-align: center;
+}
+
+.paynow-innbucks-code {
+  display: block;
+  font-family: 'Plus Jakarta Sans', monospace;
+  font-size: 1.45rem;
+  letter-spacing: 0.1em;
+  color: var(--heading-color);
+  margin: 4px 0 6px;
+}
+
+.paynow-return-card {
+  padding: 32px;
+}
+
+.paynow-return-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+}
+
+.paynow-status-orb {
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.paynow-status-orb.is-pending {
+  background: rgba(37, 45, 157, 0.12);
+  color: var(--xds-indigo);
+}
+
+.paynow-status-orb.is-paid {
+  background: rgba(154, 201, 59, 0.2);
+  color: var(--xds-lime-deep);
+}
+
+.paynow-status-orb.is-failed {
+  background: rgba(225, 29, 72, 0.14);
+  color: #e11d48;
+}
+
+@keyframes paynowSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.paynow-spin {
+  animation: paynowSpin 1.1s linear infinite;
+}
+
+.paynow-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.paynow-meta-item {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--glass-border);
+}
+
+.paynow-meta-item span {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
+.paynow-meta-item strong {
+  color: var(--heading-color);
+  font-size: 0.94rem;
+}
+
+.paynow-items-box {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--glass-border);
+  overflow: hidden;
+}
+
+.paynow-items-title {
+  padding: 10px 14px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.paynow-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--divider);
+}
+
+.paynow-return-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid var(--divider);
+}
+
+@media (max-width: 640px) {
+  .paynow-return-card { padding: 22px 18px; }
+  .paynow-return-head { flex-direction: column; }
+  .paynow-meta-grid { grid-template-columns: 1fr; }
+}
+
+/* ==========================================================================
    Reduced Motion Accessibility
    ========================================================================== */
 @media (prefers-reduced-motion: reduce) {

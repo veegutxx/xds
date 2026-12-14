@@ -38,6 +38,7 @@ function xds_cms_render_shell(string $viewKey, string $pageName, array $breadcru
     $cmsRoutes = [
         'dashboard'      => xds_url('cms/'),
         'inquiries'      => xds_url('cms/contact/'),
+        'billing'        => xds_url('cms/billing/'),
         'home'           => xds_url('cms/home/'),
         'about'          => xds_url('cms/about/'),
         'credit'         => xds_url('cms/products/credit-information/'),
@@ -75,15 +76,17 @@ function xds_cms_render_shell(string $viewKey, string $pageName, array $breadcru
   <link rel="stylesheet" href="<?= e(ASSETS_CSS_URL . 'cms.css') ?>">
   <script>
     window.XDS_CMS_CONFIG = <?= json_encode([
-      'view'        => $viewKey,
-      'routes'      => $cmsRoutes,
-      'apiUrl'      => xds_url('inc/cms/index.php'),
-      'logoutUrl'   => xds_url('inc/auth/index.php?action=logout'),
-      'basePath'    => BASE_PATH,
-      'csrfToken'   => $csrf,
-      'user'        => $user,
-      'dbConnected' => $dbLive,
-      'today'       => date('d F, Y'),
+      'view'         => $viewKey,
+      'routes'       => $cmsRoutes,
+      'apiUrl'       => xds_url('inc/cms/index.php'),
+      'logoutUrl'    => xds_url('inc/auth/index.php?action=logout'),
+      'webhookUrl'   => SITE_ORIGIN . xds_url('inc/paynow/webhook.php'),
+      'basePath'     => BASE_PATH,
+      'csrfToken'    => $csrf,
+      'user'         => $user,
+      'isSuperAdmin' => xds_is_super_admin(),
+      'dbConnected'  => $dbLive,
+      'today'        => date('d F, Y'),
     ], JSON_UNESCAPED_SLASHES) ?>;
   </script>
 </head>
@@ -117,6 +120,11 @@ function xds_cms_render_shell(string $viewKey, string $pageName, array $breadcru
             <i data-lucide="inbox"></i>
             <span>Contact &amp; Inquiries</span>
             <span class="cms-nav-count" id="nav-badge-inquiries">0</span>
+          </a>
+          <a href="<?= e($cmsRoutes['billing']) ?>" class="cms-nav-item<?= $viewKey === 'billing' ? ' is-active' : '' ?>">
+            <i data-lucide="credit-card"></i>
+            <span>Billing &amp; Paynow</span>
+            <span class="cms-nav-count" id="nav-badge-orders">0</span>
           </a>
         </div>
 

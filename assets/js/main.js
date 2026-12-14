@@ -838,6 +838,387 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 10. Paynow Public Checkout Modal & Express Mobile Polling
+  // ---------------------------------------------------------------------------
+  function initPaynowCheckout() {
+    const form = document.querySelector('[data-paynow-checkout-form]');
+    if (!form) return;
+
+    let services = [];
+    try {
+      services = JSON.parse(form.getAttribute('data-services') || '[]');
+    } catch (e) {}
+
+    const currencyInput = form.querySelector('[data-pn-currency-input]');
+    const currencyBtns = form.querySelectorAll('[data-pn-currency-btn]');
+    const svcSelect = form.querySelector('[data-pn-service-select]');
+    const qtyInput = form.querySelector('[data-pn-qty-input]');
+    const descEl = form.querySelector('[data-pn-service-desc]');
+    const totalEl = form.querySelector('[data-pn-total-display]');
+    const channelSelect = form.querySelector('[data-pn-channel-select]');
+    const mobileWrap = form.querySelector('[data-pn-mobile-wrap]');
+    const alertBox = form.querySelector('[data-pn-alert]');
+    const submitBtn = form.querySelector('[data-pn-submit]');
+    const formBody = form.querySelector('[data-pn-form-body]');
+    const expressStage = form.querySelector('[data-pn-express-stage]');
+    let pollTimer = null;
+
+    function escHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function formatMoney(cur, amount) {
+      return `${cur} ${Number(amount || 0).toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+    }
+
+    function updatePricing() {
+      const cur = (currencyInput && currencyInput.value) || 'USD';
+      const selectedId = Number((svcSelect && svcSelect.value) || 0);
+      const qty = Math.max(1, Math.min(20, Number((qtyInput && qtyInput.value) || 1)));
+
+      if (svcSelect) {
+        Array.from(svcSelect.options).forEach((opt) => {
+          const item = services.find((s) => Number(s.id) === Number(opt.value));
+          if (item) {
+            const p = cur === 'USD' ? item.price_usd : item.price_zig;
+            opt.textContent = `${item.title} — ${formatMoney(cur, p)}`;
+          }
+        });
+      }
+
+      const active = services.find((s) => Number(s.id) === selectedId) || services[0];
+      if (active) {
+        const unit = cur === 'USD' ? active.price_usd : active.price_zig;
+        if (descEl) descEl.textContent = active.description || '';
+        if (totalEl) totalEl.textContent = formatMoney(cur, unit * qty);
+      }
+    }
+
+    currencyBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cur = btn.getAttribute('data-pn-currency-btn') || 'USD';
+        if (currencyInput) currencyInput.value = cur;
+        currencyBtns.forEach((other) => {
+          const active = other === btn;
+          other.classList.toggle('is-active', active);
+          other.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        updatePricing();
+      });
+    });
+
+    if (svcSelect) svcSelect.addEventListener('change', updatePricing);
+    if (qtyInput) qtyInput.addEventListener('input', updatePricing);
+    if (channelSelect && mobileWrap) {
+      channelSelect.addEventListener('change', () => {
+        mobileWrap.style.display = channelSelect.value === 'web' ? 'none' : '';
+      });
+    }
+    updatePricing();
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+
+      form.querySelectorAll('[data-pn-error]').forEach((el) => (el.textContent = ''));
+      form.querySelectorAll('.is-invalid').forEach((el) => el.classList.remove('is-invalid'));
+      if (alertBox) {
+        alertBox.className = 'form-alert';
+        alertBox.textContent = '';
+      }
+
+      const payload = {};
+      new FormData(form).forEach((val, key) => {
+        payload[key] = val;
+      });
+      if (!payload.csrf_token) payload.csrf_token = cfg.csrfToken || '';
+
+      const origHtml = submitBtn ? submitBtn.innerHTML : '';
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<span>Connecting to Paynow...</span>';
+      }
+
+      try {
+        const res = await fetch(apiUrl('inc/paynow/initiate.php'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': payload.csrf_token,
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+
+        if (!res.ok || !data.ok) {
+          if (data.errors && typeof data.errors === 'object') {
+            Object.entries(data.errors).forEach(([field, msg]) => {
+              const inp = form.querySelector(`[name="${field}"]`);
+              if (inp) inp.classList.add('is-invalid');
+              const errEl = form.querySelector(`[data-pn-error="${field}"]`);
+              if (errEl) errEl.textContent = msg;
+            });
+          }
+          if (alertBox) {
+            alertBox.className = 'form-alert is-visible is-error';
+            alertBox.textContent = data.message || 'Could not initialize Paynow payment.';
+          }
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = origHtml;
+            refreshIcons();
+          }
+          return;
+        }
+
+        if (data.channel === 'web' && data.browser_url) {
+          if (alertBox) {
+            alertBox.className = 'form-alert is-visible is-success';
+            alertBox.textContent = data.message || 'Redirecting to Paynow...';
+          }
+          window.location.href = data.browser_url;
+          return;
+        }
+
+        // Express Mobile Checkout (EcoCash, OneMoney, InnBucks)
+        if (formBody) formBody.style.display = 'none';
+        if (expressStage) {
+          expressStage.style.display = 'block';
+          const innbucksHtml = data.innbucks_code
+            ? `<div class="paynow-innbucks-box">
+                 <span style="font-size:0.78rem;color:var(--text-muted);display:block;">InnBucks Authorization Code</span>
+                 <strong class="paynow-innbucks-code">${escHtml(data.innbucks_code)}</strong>
+                 ${data.innbucks_expiry ? `<span style="font-size:0.78rem;color:var(--text-muted);display:block;margin-bottom:8px;">Expires: ${escHtml(data.innbucks_expiry)}</span>` : ''}
+                 <button type="button" class="btn btn-glass btn-sm" data-copy-ib="${escHtml(data.innbucks_code)}">
+                   <i data-lucide="copy"></i><span>Copy Code</span>
+                 </button>
+               </div>`
+            : '';
+
+          expressStage.innerHTML = `
+            <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;">
+              <span class="paynow-status-orb is-pending" style="width:42px;height:42px;"><i data-lucide="loader-2" class="paynow-spin"></i></span>
+              <div>
+                <strong style="display:block;color:var(--heading-color);">Awaiting Mobile Confirmation</strong>
+                <span style="font-size:0.84rem;color:var(--text-muted);">Order: ${escHtml(data.order_reference)} &bull; ${escHtml(data.currency)} ${escHtml(data.total_amount)}</span>
+              </div>
+            </div>
+            <p style="font-size:0.9rem;margin-bottom:12px;">${escHtml(data.instructions || 'Check your phone to enter your mobile wallet PIN. This screen updates automatically once Paynow confirms payment.')}</p>
+            ${innbucksHtml}
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
+              <a href="${escHtml(data.return_url)}" class="btn btn-primary btn-sm">Open Full Status Page</a>
+              <button type="button" class="btn btn-glass btn-sm" data-pn-back-form>Start New Payment</button>
+            </div>
+          `;
+          refreshIcons();
+
+          const copyBtn = expressStage.querySelector('[data-copy-ib]');
+          if (copyBtn) {
+            copyBtn.addEventListener('click', async () => {
+              const code = copyBtn.getAttribute('data-copy-ib') || '';
+              try {
+                if (navigator.clipboard) await navigator.clipboard.writeText(code);
+                const sp = copyBtn.querySelector('span');
+                if (sp) {
+                  sp.textContent = 'Copied!';
+                  setTimeout(() => (sp.textContent = 'Copy Code'), 2000);
+                }
+              } catch (err) {}
+            });
+          }
+
+          const backBtn = expressStage.querySelector('[data-pn-back-form]');
+          if (backBtn) {
+            backBtn.addEventListener('click', () => {
+              if (pollTimer) clearInterval(pollTimer);
+              expressStage.style.display = 'none';
+              if (formBody) formBody.style.display = '';
+              if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = origHtml;
+                refreshIcons();
+              }
+            });
+          }
+
+          let attempts = 0;
+          pollTimer = setInterval(async () => {
+            attempts++;
+            if (attempts > 24) {
+              clearInterval(pollTimer);
+              return;
+            }
+            try {
+              const sr = await fetch(data.status_url, { headers: { Accept: 'application/json' } });
+              const sd = await sr.json();
+              if (sd.ok && (sd.is_paid || sd.is_failed)) {
+                clearInterval(pollTimer);
+                window.location.href = data.return_url;
+              }
+            } catch (err) {}
+          }, 4000);
+        }
+      } catch (err) {
+        if (alertBox) {
+          alertBox.className = 'form-alert is-visible is-error';
+          alertBox.textContent = 'Network error while connecting to Paynow. Please try again.';
+        }
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = origHtml;
+          refreshIcons();
+        }
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 11. Paynow Return Landing & Live Receipt Poller (/payment/return/)
+  // ---------------------------------------------------------------------------
+  function initPaymentReturnPage() {
+    const root = document.getElementById('xds-payment-return-root');
+    if (!root) return;
+
+    const statusUrl = root.getAttribute('data-status-url');
+    const orb = document.getElementById('pr-status-orb');
+    const pill = document.getElementById('pr-status-pill');
+    const title = document.getElementById('pr-status-title');
+    const desc = document.getElementById('pr-status-desc');
+    const expressBox = document.getElementById('pr-express-box');
+    const receiptBody = document.getElementById('pr-receipt-body');
+    const metaGrid = document.getElementById('pr-meta-grid');
+    const itemsBox = document.getElementById('pr-items-box');
+    const recheckBtn = document.getElementById('pr-recheck-btn');
+    const printBtn = document.getElementById('pr-print-btn');
+
+    let timer = null;
+    let pollCount = 0;
+
+    function escHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderReceipt(data) {
+      if (data.is_paid) {
+        orb.className = 'paynow-status-orb is-paid';
+        orb.innerHTML = '<i data-lucide="check-circle-2"></i>';
+        pill.textContent = 'Payment Confirmed';
+        title.textContent = 'Thank You — Your Payment Is Confirmed';
+        desc.textContent =
+          'Our Harare bureau team has received your paid order and queued it for immediate review.';
+        if (printBtn) printBtn.style.display = 'inline-flex';
+        if (recheckBtn) recheckBtn.style.display = 'none';
+        if (expressBox) expressBox.style.display = 'none';
+      } else if (data.is_failed) {
+        orb.className = 'paynow-status-orb is-failed';
+        orb.innerHTML = '<i data-lucide="x-circle"></i>';
+        pill.textContent = data.tx_status || 'Cancelled';
+        title.textContent = 'Payment Was Not Completed';
+        desc.textContent =
+          'Paynow reported this transaction as cancelled or unsuccessful. No charge was finalized.';
+        if (expressBox) expressBox.style.display = 'none';
+      } else {
+        orb.className = 'paynow-status-orb is-pending';
+        orb.innerHTML = '<i data-lucide="loader-2" class="paynow-spin"></i>';
+        pill.textContent = data.tx_status || 'Pending Confirmation';
+        title.textContent = 'Awaiting Paynow Settlement';
+        desc.textContent =
+          'If you just completed payment, confirmation typically arrives within a few seconds.';
+
+        if (expressBox && (data.innbucks_code || data.instructions || data.browser_url)) {
+          expressBox.style.display = 'block';
+          expressBox.innerHTML = `
+            ${data.instructions ? `<p style="margin:0 0 10px;font-size:0.9rem;">${escHtml(data.instructions)}</p>` : ''}
+            ${data.innbucks_code ? `<div class="paynow-innbucks-box"><span style="font-size:0.78rem;color:var(--text-muted);display:block;">InnBucks Authorization Code</span><strong class="paynow-innbucks-code">${escHtml(data.innbucks_code)}</strong>${data.innbucks_expiry ? `<span style="font-size:0.76rem;color:var(--text-muted);">Expires: ${escHtml(data.innbucks_expiry)}</span>` : ''}</div>` : ''}
+            ${data.browser_url ? `<a href="${escHtml(data.browser_url)}" class="btn btn-lime btn-sm" style="margin-top:8px;">Resume Paynow Checkout</a>` : ''}
+          `;
+        }
+      }
+
+      if (receiptBody && metaGrid && itemsBox) {
+        receiptBody.style.display = 'block';
+        metaGrid.innerHTML = `
+          <div class="paynow-meta-item"><span>Order Reference</span><strong>${escHtml(data.order_reference)}</strong></div>
+          <div class="paynow-meta-item"><span>Paynow Reference</span><strong>${escHtml(data.paynow_reference || 'Pending')}</strong></div>
+          <div class="paynow-meta-item"><span>Amount</span><strong>${escHtml(data.currency)} ${escHtml(data.total_amount)}</strong></div>
+          <div class="paynow-meta-item"><span>Channel / Status</span><strong>${escHtml(String(data.channel || 'web').toUpperCase())} &bull; ${escHtml(data.status)}</strong></div>
+        `;
+
+        const rows = (data.items || [])
+          .map(
+            (it) => `
+          <div class="paynow-item-row">
+            <div>
+              <strong>${escHtml(it.title)}</strong>
+              <span style="display:block;font-size:0.78rem;color:var(--text-muted);">${escHtml(it.service_code)} &times; ${escHtml(it.quantity)}</span>
+            </div>
+            <strong>${escHtml(data.currency)} ${escHtml(it.line_total)}</strong>
+          </div>`
+          )
+          .join('');
+        itemsBox.innerHTML = `<div class="paynow-items-title">Ordered Bureau Services</div>${rows}`;
+      }
+
+      refreshIcons();
+    }
+
+    async function checkStatus() {
+      try {
+        const res = await fetch(statusUrl, { headers: { Accept: 'application/json' } });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          orb.className = 'paynow-status-orb is-failed';
+          orb.innerHTML = '<i data-lucide="alert-triangle"></i>';
+          pill.textContent = 'Unavailable';
+          title.textContent = 'Could Not Load Receipt';
+          desc.textContent = data.message || 'Invalid or unauthorized order receipt link.';
+          if (timer) clearInterval(timer);
+          refreshIcons();
+          return;
+        }
+
+        renderReceipt(data);
+        if (data.is_paid || data.is_failed) {
+          if (timer) clearInterval(timer);
+        }
+      } catch (err) {
+        // Retry silently on transient network error
+      }
+    }
+
+    if (recheckBtn) {
+      recheckBtn.addEventListener('click', () => {
+        checkStatus();
+      });
+    }
+
+    checkStatus();
+    timer = setInterval(() => {
+      pollCount++;
+      if (pollCount >= 24) {
+        clearInterval(timer);
+        return;
+      }
+      checkStatus();
+    }, 4000);
+  }
+
+  // ---------------------------------------------------------------------------
   // Bootstrap on DOMContentLoaded
   // ---------------------------------------------------------------------------
   document.addEventListener('DOMContentLoaded', () => {
@@ -852,6 +1233,8 @@
     initArticleShare();
     initHeroCarousel();
     initFaqModule();
+    initPaynowCheckout();
+    initPaymentReturnPage();
     initScrollAnimations();
   });
 })();

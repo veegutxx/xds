@@ -10,6 +10,10 @@ $page      = xds_fetch_single_table('page_credit_services', 'page_credit_service
 $offerings = xds_decode_json($page['offerings_json'] ?? null);
 $partners  = xds_decode_json($page['partners_json'] ?? null);
 
+$paynowCurrencies   = xds_get_active_paynow_currencies();
+$checkoutServices   = xds_get_billable_services('public');
+$checkoutSourcePage = 'credit-information';
+
 $activeNav     = 'products';
 $activeSub     = 'credit';
 $loadFlatpickr = true;
@@ -98,6 +102,12 @@ require dirname(__DIR__, 2) . '/inc/layout/header.php';
           <i data-lucide="file-search"></i>
           <span><?= e($page['report_cta_label']) ?></span>
         </button>
+        <?php if (!empty($paynowCurrencies) && !empty($checkoutServices)): ?>
+        <button type="button" class="btn btn-glass" data-modal-open="paynow-checkout-modal">
+          <i data-lucide="credit-card"></i>
+          <span>Order &amp; Pay Online</span>
+        </button>
+        <?php endif; ?>
       </div>
     </div>
 
@@ -233,4 +243,5 @@ require dirname(__DIR__, 2) . '/inc/layout/header.php';
   </div>
 </div>
 
+<?php require dirname(__DIR__, 2) . '/inc/paynow/checkout-modal.php'; ?>
 <?php require dirname(__DIR__, 2) . '/inc/layout/footer.php'; ?>

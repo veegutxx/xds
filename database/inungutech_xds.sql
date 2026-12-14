@@ -1001,3 +1001,166 @@ CREATE TABLE IF NOT EXISTS `cms_activity_log` (
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   INDEX `idx_cms_log_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 14. Paynow Gateway Credentials (`paynow_settings`)
+--     Dual USD & ZiG merchant integrations managed in /cms/billing/ (Admin only)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `paynow_settings` (
+  `id` TINYINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `currency` ENUM('USD', 'ZiG') NOT NULL UNIQUE,
+  `integration_id` VARCHAR(100) NOT NULL DEFAULT '',
+  `integration_key` VARCHAR(512) NOT NULL DEFAULT '',
+  `merchant_email` VARCHAR(160) NOT NULL DEFAULT '',
+  `mode` ENUM('test', 'live') NOT NULL DEFAULT 'test',
+  `is_active` TINYINT(1) NOT NULL DEFAULT 0,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO `paynow_settings` (`currency`, `integration_id`, `integration_key`, `merchant_email`, `mode`, `is_active`) VALUES
+('USD', '', '', 'info@xds.co.zw', 'test', 0),
+('ZiG', '', '', 'info@xds.co.zw', 'test', 0)
+ON DUPLICATE KEY UPDATE `currency` = VALUES(`currency`);
+
+-- ----------------------------------------------------------------------------
+-- 15. CMS-Managed Billable Bureau Services (`billable_services`)
+--     Scoped to XDS Credit, Commercial, Agricultural & Subscriber Bundles
+--     (E Check is a separate service and intentionally excluded)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `billable_services` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `service_code` VARCHAR(40) NOT NULL UNIQUE,
+  `category` ENUM('credit', 'commercial', 'agricultural', 'bundle') NOT NULL DEFAULT 'credit',
+  `title` VARCHAR(160) NOT NULL,
+  `description` VARCHAR(320) NOT NULL,
+  `price_usd` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  `price_zig` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  `target_audience` ENUM('public', 'subscriber', 'both') NOT NULL DEFAULT 'both',
+  `sort_order` SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX `idx_billable_active` (`is_active`, `target_audience`, `sort_order`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO `billable_services` (
+  `service_code`, `category`, `title`, `description`,
+  `price_usd`, `price_zig`, `target_audience`, `sort_order`, `is_active`
+) VALUES
+(
+  'CR-SELF',
+  'credit',
+  'Personal Credit Report',
+  'Comprehensive individual credit profile with KYC details, active accounts, repayment history, and XDS credit risk score.',
+  10.00,
+  270.00,
+  'public',
+  1,
+  1
+),
+(
+  'CR-COMM',
+  'commercial',
+  'Commercial Company Credit Report',
+  'Corporate due diligence report covering company registration, director KYC, compliance standing, registered assets, and banking data.',
+  35.00,
+  945.00,
+  'both',
+  2,
+  1
+),
+(
+  'CR-TRACE',
+  'credit',
+  'Debtor Tracing & Contact Verification',
+  'Demographic tracing package with known address listings, verified contact numbers, and employer details for collections recovery.',
+  15.00,
+  405.00,
+  'subscriber',
+  3,
+  1
+),
+(
+  'AG-EXP',
+  'agricultural',
+  'Agricultural Credit Exposure Report',
+  'Farmer repayment history, crop productivity benchmarks, double-dip screening, and consolidated agro-lender exposure summary.',
+  25.00,
+  675.00,
+  'subscriber',
+  4,
+  1
+),
+(
+  'SUB-B25',
+  'bundle',
+  'Bureau Inquiry Bundle (25 Credits)',
+  'Prepaid subscriber pack of 25 consumer credit profile lookups accessible through the XDS Zimbabwe Credit Service Portal.',
+  120.00,
+  3240.00,
+  'subscriber',
+  5,
+  1
+) ON DUPLICATE KEY UPDATE
+  `title` = VALUES(`title`),
+  `description` = VALUES(`description`),
+  `updated_at` = CURRENT_TIMESTAMP;
+
+-- ----------------------------------------------------------------------------
+-- 16. Service Orders (`service_orders`)
+--     Links optionally to `portal_users` (subscribers) and `contact_inquiries`
+--     (linked inquiry is created automatically upon confirmed payment)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `service_orders` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `order_reference` VARCHAR(32) NOT NULL UNIQUE,
+  `receipt_token` CHAR(32) NOT NULL,
+  `portal_user_id` INT UNSIGNED DEFAULT NULL,
+  `inquiry_id` BIGINT UNSIGNED DEFAULT NULL,
+  `source_page` VARCHAR(80) NOT NULL DEFAULT 'credit-information',
+  `customer_name` VARCHAR(140) NOT NULL,
+  `customer_email` VARCHAR(160) NOT NULL,
+  `customer_phone` VARCHAR(40) DEFAULT NULL,
+  `organization` VARCHAR(160) DEFAULT NULL,
+  `customer_notes` TEXT DEFAULT NULL,
+  `currency` ENUM('USD', 'ZiG') NOT NULL DEFAULT 'USD',
+  `total_amount` DECIMAL(14,2) NOT NULL,
+  `items_snapshot_json` JSON NOT NULL,
+  `status` ENUM('pending', 'paid', 'fulfilled', 'cancelled', 'refunded') NOT NULL DEFAULT 'pending',
+  `fulfillment_notes` TEXT DEFAULT NULL,
+  `paid_at` TIMESTAMP NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX `idx_orders_status_created` (`status`, `created_at`),
+  INDEX `idx_orders_user` (`portal_user_id`),
+  CONSTRAINT `fk_orders_user` FOREIGN KEY (`portal_user_id`) REFERENCES `portal_users`(`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_orders_inquiry` FOREIGN KEY (`inquiry_id`) REFERENCES `contact_inquiries`(`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 17. Paynow Transaction Attempts (`paynow_transactions`)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `paynow_transactions` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `order_id` BIGINT UNSIGNED NOT NULL,
+  `tx_reference` VARCHAR(64) NOT NULL UNIQUE,
+  `paynow_reference` VARCHAR(64) DEFAULT NULL,
+  `channel` ENUM('web', 'ecocash', 'onemoney', 'innbucks') NOT NULL DEFAULT 'web',
+  `payer_phone` VARCHAR(30) DEFAULT NULL,
+  `amount` DECIMAL(14,2) NOT NULL,
+  `currency` ENUM('USD', 'ZiG') NOT NULL DEFAULT 'USD',
+  `poll_url` TEXT DEFAULT NULL,
+  `browser_url` TEXT DEFAULT NULL,
+  `instructions` TEXT DEFAULT NULL,
+  `innbucks_code` VARCHAR(64) DEFAULT NULL,
+  `innbucks_expiry` VARCHAR(64) DEFAULT NULL,
+  `status` VARCHAR(40) NOT NULL DEFAULT 'Created',
+  `last_polled_at` TIMESTAMP NULL DEFAULT NULL,
+  `verified_at` TIMESTAMP NULL DEFAULT NULL,
+  `last_webhook_json` JSON DEFAULT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX `idx_pn_tx_status` (`status`),
+  INDEX `idx_pn_tx_order` (`order_id`),
+  CONSTRAINT `fk_pn_tx_order` FOREIGN KEY (`order_id`) REFERENCES `service_orders`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+

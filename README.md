@@ -95,12 +95,15 @@ xds/
 ├── portal/
 │   └── index.php                               # Unified Portal & CMS sign-in gateway
 ├── credit-portal/
-│   └── index.php                               # Authenticated Credit Subscriber workspace & desk request form
+│   └── index.php                               # Authenticated Credit Subscriber workspace, Paynow ordering & desk requests
+├── payment/
+│   └── return/index.php                        # Paynow return landing page & live payment receipt (?ref=...&token=...)
 ├── cms/
 │   ├── index.php                               # CMS Dashboard (KPIs, quick editors, recent inquiries & audit log)
 │   ├── home/index.php                          # Home page content editor
 │   ├── about/index.php                         # About & Why XDS editor
 │   ├── contact/index.php                       # Inquiries Inbox & Contact page settings editor
+│   ├── billing/index.php                       # Billing & Paynow manager (Orders, Logs, Services & USD/ZiG Keys)
 │   ├── settings/index.php                      # Global Site Settings, branding, portal URLs & footer links
 │   ├── users/index.php                         # Portal & CMS user accounts manager (CRUD)
 │   ├── articles/index.php                      # Legacy 302 redirect -> /cms/resources/articles/editor/
@@ -116,7 +119,7 @@ xds/
 │       └── faq/index.php                       # FAQ manager (CRUD)
 ├── inc/
 │   ├── config/
-│   │   ├── index.php                           # Core bootstrap, PDO, path constants, helpers, CSRF & role guards
+│   │   ├── index.php                           # Core bootstrap, PDO, path constants, helpers, CSRF, Paynow & role guards
 │   │   ├── db.local.php                        # Local MySQL credential override (auto-loaded if present)
 │   │   └── defaults.php                        # Structured offline fallback data mirroring seeded DB tables
 │   ├── layout/
@@ -126,21 +129,28 @@ xds/
 │   ├── cms/
 │   │   ├── layout.php                          # Shared CMS shell renderer (xds_cms_render_shell)
 │   │   └── index.php                           # Admin-authenticated CMS bootstrap, upload & CRUD API
+│   ├── paynow/
+│   │   ├── PaynowClient.php                    # Zero-dependency cURL + SHA-512 + Web/Express + pollurl client
+│   │   ├── Service.php                         # Server-side pricing, order creation & idempotent payment finalizer
+│   │   ├── checkout-modal.php                  # Reusable USD/ZiG public Paynow checkout modal partial
+│   │   ├── initiate.php                        # POST (CSRF): creates order & initiates Paynow Web/Express checkout
+│   │   ├── webhook.php                         # POST (Paynow resulturl): SHA-512 + pollurl verification (no CSRF)
+│   │   └── status.php                          # GET (token/session guarded): live status & throttled poll sync
 │   ├── auth/index.php                          # Unified login, logout & session status API
 │   ├── contact/index.php                       # Contact & portal desk inquiry submission API
 │   ├── articles/index.php                      # Public articles search/pagination/detail JSON API
 │   ├── faqs/index.php                          # Public FAQ search/category JSON API
 │   └── services/index.php                      # Public hydrated services JSON API
 ├── database/
-│   └── inungutech_xds.sql                      # Complete MySQL schema (13 tables) & idempotent seed data
+│   └── inungutech_xds.sql                      # Complete MySQL schema (17 tables) & idempotent seed data
 ├── assets/
 │   ├── css/
 │   │   ├── style.css                           # Public site glassmorphic Light/Dark design system
 │   │   └── cms.css                             # Portal login, Credit Portal & CMS SaaS workspace styles
 │   ├── js/
-│   │   ├── main.js                             # Public UI, theme, GSAP, 3D flip, Flatpickr, AJAX & Web Share
+│   │   ├── main.js                             # Public UI, theme, GSAP, 3D flip, Flatpickr, AJAX & Paynow checkout
 │   │   ├── hero-three.js                       # Interactive Three.js 3D data network canvas
-│   │   └── cms.js                              # Client-side CMS controller rendering 12 management views
+│   │   └── cms.js                              # Client-side CMS controller rendering 13 management views
 │   ├── images/                                 # Page banners, partner logos, diagrams, system/ icons & articles/{slug}/
 │   └── documents/policy/xds-information-security-policy/
 │       └── xds-issp-2026.pdf                   # Downloadable XDS Information Security Policy PDF
@@ -192,7 +202,10 @@ Included once across all entry points (guarded by `XDS_CONFIG_LOADED`), this mod
 | Endpoint | Methods | Auth / CSRF | Responsibility |
 | :--- | :--- | :--- | :--- |
 | `inc/auth/index.php` | `POST`, `GET` | CSRF on `POST` | `POST` login against `portal_users` (with offline demo fallback if MySQL is down), bcrypt verification, `session_regenerate_id(true)`, CSRF token refresh, `last_login_at` update, CMS audit logging, and role-based `redirect_url`. Also handles `?action=logout` and `GET ?action=me`. |
-| `inc/cms/index.php` | `GET`, `POST` | `admin` / `editor` + CSRF on `POST` | `GET ?action=bootstrap` loads full CMS state (KPIs, all 8 singleton tables, articles, FAQs, latest 100 inquiries, portal users, latest 20 audit logs). `POST` handles media uploads (`upload_asset`) and 16 CRUD/update actions across all managed tables. |
+| `inc/cms/index.php` | `GET`, `POST` | `admin` / `editor` + CSRF on `POST` (`admin` only for gateway keys) | `GET ?action=bootstrap` loads full CMS state (KPIs, all 8 singleton tables, articles, FAQs, latest 100 inquiries, portal users, latest 20 audit logs, and billing orders/transactions/services/masked Paynow settings). `POST` handles media uploads (`upload_asset`) and 21 CRUD/update actions across all managed tables. |
+| `inc/paynow/initiate.php` | `POST` | CSRF + honeypot | Validates selected `billable_services` server-side (never trusting client prices), creates `service_orders` + `paynow_transactions`, initiates Paynow Hosted Web or Express Mobile (EcoCash/OneMoney/InnBucks) checkout in USD or ZiG. |
+| `inc/paynow/webhook.php` | `POST` | SHA-512 + `pollurl` (no CSRF) | Paynow server-to-server `resulturl`: resolves currency from `paynow_transactions`, verifies SHA-512 hash, polls `poll_url` server-to-server, atomically finalizes order (`FOR UPDATE`), creates linked `in_review` inquiry on confirmed payment, and logs to `cms_activity_log`. |
+| `inc/paynow/status.php` | `GET` | `receipt_token`, owning subscriber, or admin | Returns sanitized order/receipt status for `/payment/return/` and Express checkout polling, performing throttled server-side `poll_url` sync while pending. |
 | `inc/contact/index.php` | `POST` | CSRF + honeypot (`website_url`) | Validates contact/modal/portal desk submissions, enforces Mon–Fri dates (`YYYY-MM-DD`) and `08:00`–`16:30` callback times, generates unique reference codes (`XDS-YYMMDD-XXXX`), captures `source_page`, IP, and User-Agent, and inserts into `contact_inquiries`. |
 | `inc/articles/index.php` | `GET` | Public | Returns a single article (`?slug=...`) or filtered/paginated active articles (`?category=...&q=...&page=...&per_page=...`) with hydrated cover image URLs and view/canonical links. |
 | `inc/faqs/index.php` | `GET` | Public | Returns active FAQs filtered by `?category=...` and keyword `?q=...`, plus available category list and match count. |
@@ -205,6 +218,7 @@ Included once across all entry points (guarded by `XDS_CONFIG_LOADED`), this mod
 - **FAQs CRUD:** `save_faq`, `delete_faq`.
 - **Inquiries Workflow:** `update_inquiry_status` (`new` | `in_review` | `responded` | `archived`), `delete_inquiry`.
 - **Portal Users CRUD:** `save_user` (bcrypt hashing, 8+ char password enforcement, prevents self-demotion or self-deactivation) and `delete_user` (prevents self-deletion).
+- **Billing & Paynow:** `save_paynow_settings` (`admin` role only; AES-256-GCM encrypted at rest when `XDS_APP_KEY` is set), `save_billable_service`, `delete_billable_service`, `update_order_status`, `recheck_transaction`.
 
 ---
 
@@ -242,7 +256,7 @@ Included once across all entry points (guarded by `XDS_CONFIG_LOADED`), this mod
 
 ### 4.5 Custom Content Management System (`cms/`)
 
-All CMS routes require `admin` or `editor` session authentication (`xds_require_admin()`). Twelve views share the folder-based PHP shell (`inc/cms/layout.php`) hydrated by `assets/js/cms.js` from `GET inc/cms/index.php?action=bootstrap`, while **Article Studio** runs as a dedicated rich-text editor page.
+All CMS routes require `admin` or `editor` session authentication (`xds_require_admin()`). Thirteen views share the folder-based PHP shell (`inc/cms/layout.php`) hydrated by `assets/js/cms.js` from `GET inc/cms/index.php?action=bootstrap`, while **Article Studio** runs as a dedicated rich-text editor page.
 
 | CMS Route | View Key / Mode | Managed Table(s) | Capabilities |
 | :--- | :--- | :--- | :--- |
@@ -258,6 +272,7 @@ All CMS routes require `admin` or `editor` session authentication (`xds_require_
 | `/cms/articles/` | Legacy Redirect | — | HTTP 302 redirect to `/cms/resources/articles/editor/` (preserving `?id=`). |
 | `/cms/resources/faq/` | `faqs` | `page_faq` | Full FAQ CRUD (question, answer, category, Lucide `icon_key`, sort order, active status) via modal editor. |
 | `/cms/contact/` | `inquiries` | `contact_inquiries`, `page_contact` | Two-tab workspace (persisted in `sessionStorage`): **Inquiries Inbox** (status filter pills, inline status transitions, full message modal with `mailto:` reply, delete) and **Harare Office & Contact Settings** (address, phones, hours, Google Map embed URL, enquiry dropdown topics, SEO). |
+| `/cms/billing/` | `billing` | `service_orders`, `paynow_transactions`, `billable_services`, `paynow_settings` | Four-tab workspace (persisted in `sessionStorage`): **Orders** (status filters, fulfillment notes, receipt links), **Paynow Logs** (webhook JSON viewer, manual Paynow re-poll), **Billable Services** (USD/ZiG catalog CRUD scoped to Credit, Commercial, Agricultural & Bundles — E Check is separate and excluded), and **Gateway Keys** (`admin` role only; dual USD & ZiG merchant credentials + copyable webhook URL). |
 | `/cms/settings/` | `system` | `site_system` | Global site name/tagline, system asset uploads (`logo_file`, `favicon_file`, `apple_touch_icon_file`), Credit & Auth portal URLs, footer contact details, social URLs, regional sister sites, and copyright text. |
 | `/cms/users/` | `users` | `portal_users` | Create, edit, activate/disable, reset passwords, and delete `admin`, `editor`, and `credit_user` accounts (with self-lockout/self-deletion safeguards). |
 
@@ -265,7 +280,7 @@ All CMS routes require `admin` or `editor` session authentication (`xds_require_
 
 ### 4.6 Database Schema (`database/inungutech_xds.sql`)
 
-The schema initializes database `inungutech_xds` (`utf8mb4_unicode_ci`, timezone `+02:00` CAT) with **13 InnoDB tables** and idempotent `ON DUPLICATE KEY UPDATE` seed records (plus an inline `INFORMATION_SCHEMA` migration guard for `page_home.hero_slides_json`):
+The schema initializes database `inungutech_xds` (`utf8mb4_unicode_ci`, timezone `+02:00` CAT) with **17 InnoDB tables** and idempotent `ON DUPLICATE KEY UPDATE` seed records (plus an inline `INFORMATION_SCHEMA` migration guard for `page_home.hero_slides_json`):
 
 | Category | Table | Cardinality | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -281,7 +296,11 @@ The schema initializes database `inungutech_xds` (`utf8mb4_unicode_ci`, timezone
 | **Collections** | `page_faq` | Multi-row (10 seeded) | `question`, `answer`, `category`, `icon_key`, `sort_order`, `is_active`, SEO fields. Indexed on `(is_active, sort_order)` and `category`. |
 | **Operations** | `contact_inquiries` | Multi-row | Unique `reference_code`, sender fields, `need_category`, `preferred_date`, `preferred_time`, `message`, `source_page`, `ip_address`, `user_agent`, `status` ENUM (`new`, `in_review`, `responded`, `archived`), `created_at`. |
 | **Auth & Audit** | `portal_users` | Multi-row (2 seeded) | `full_name`, unique `email`, bcrypt `password_hash`, `role` ENUM (`admin`, `editor`, `credit_user`), `organization`, `is_active`, `last_login_at`, timestamps. |
-| **Auth & Audit** | `cms_activity_log` | Multi-row | Audit log recording `user_id`, `user_name`, `section`, `action`, `summary`, and `created_at` for CMS logins, logouts, media uploads, and mutations. |
+| **Auth & Audit** | `cms_activity_log` | Multi-row | Audit log recording `user_id`, `user_name`, `section`, `action`, `summary`, and `created_at` for CMS logins, logouts, media uploads, Paynow confirmations, and mutations. |
+| **Billing & Paynow** | `paynow_settings` | Dual-row (`USD`, `ZiG`) | Paynow Zimbabwe `integration_id`, `integration_key` (optionally AES-256-GCM encrypted with `XDS_APP_KEY`), `merchant_email`, `mode` (`test`/`live`), and `is_active`. |
+| **Billing & Paynow** | `billable_services` | Multi-row (5 seeded) | CMS-managed USD/ZiG bureau service SKUs (`credit`, `commercial`, `agricultural`, `bundle`; E Check excluded) with `target_audience` (`public`/`subscriber`/`both`). |
+| **Billing & Paynow** | `service_orders` | Multi-row | Order header (`order_reference`, `receipt_token`, optional `portal_user_id` & `inquiry_id`, `currency`, `DECIMAL(14,2)` `total_amount`, `items_snapshot_json`, `status`, `fulfillment_notes`, `paid_at`). |
+| **Billing & Paynow** | `paynow_transactions` | Multi-row | Gateway attempts linked to `service_orders`: `tx_reference`, `paynow_reference`, `channel` (`web`/`ecocash`/`onemoney`/`innbucks`), `payer_phone`, `poll_url`, `browser_url`, `instructions`, `innbucks_code`, `innbucks_expiry`, `status`, `verified_at`, `last_webhook_json`. |
 
 ---
 

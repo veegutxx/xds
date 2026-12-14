@@ -472,6 +472,12 @@ function xds_is_admin(): bool
     return $u !== null && in_array($u['role'] ?? '', ['admin', 'editor'], true);
 }
 
+function xds_is_super_admin(): bool
+{
+    $u = xds_current_user();
+    return $u !== null && ($u['role'] ?? '') === 'admin';
+}
+
 function xds_redirect_for_role(string $role): string
 {
     if (in_array($role, ['admin', 'editor'], true)) {
@@ -500,21 +506,26 @@ function xds_require_admin(): array
     return $user;
 }
 
-function xds_log_cms_activity(string $section, string $action, string $summary): void
+function xds_log_cms_activity(string $section, string $action, string $summary, ?string $actorName = null): void
 {
     $pdo = xds_db();
     if ($pdo === null) {
         return;
     }
     $user = xds_current_user();
+    $resolvedName = $actorName !== null && trim($actorName) !== ''
+        ? trim($actorName)
+        : (string)($user['full_name'] ?? 'System');
+    $resolvedUid = ($actorName !== null && trim($actorName) !== '') ? null : ($user['id'] ?? null);
+
     try {
         $stmt = $pdo->prepare(
             'INSERT INTO `cms_activity_log` (`user_id`, `user_name`, `section`, `action`, `summary`)
              VALUES (:uid, :uname, :sec, :act, :sum)'
         );
         $stmt->execute([
-            ':uid'   => $user['id'] ?? null,
-            ':uname' => $user['full_name'] ?? 'System Admin',
+            ':uid'   => $resolvedUid,
+            ':uname' => substr($resolvedName, 0, 120),
             ':sec'   => substr($section, 0, 80),
             ':act'   => substr($action, 0, 60),
             ':sum'   => substr($summary, 0, 255),
@@ -523,3 +534,266 @@ function xds_log_cms_activity(string $section, string $action, string $summary):
         error_log('[XDS CMS Log] ' . $e->getMessage());
     }
 }
+
+// -----------------------------------------------------------------------------
+// 8. Secret Storage Helpers & Paynow / Billable Services Loaders
+// -----------------------------------------------------------------------------
+function xds_app_encryption_key(): ?string
+{
+    $raw = defined('XDS_APP_KEY') ? (string)XDS_APP_KEY : (string)(getenv('XDS_APP_KEY') ?: '');
+    $raw = trim($raw);
+    if ($raw === '') {
+        return null;
+    }
+    return hash('sha256', $raw, true);
+}
+
+function xds_encrypt_secret(string $plaintext): string
+{
+    $plaintext = trim($plaintext);
+    if ($plaintext === '') {
+        return '';
+    }
+    $key = xds_app_encryption_key();
+    if ($key === null || !function_exists('openssl_encrypt')) {
+        return $plaintext;
+    }
+    $iv = random_bytes(12);
+    $tag = '';
+    $cipher = openssl_encrypt($plaintext, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
+    if ($cipher === false) {
+        return $plaintext;
+    }
+    return 'enc:v1:' . base64_encode($iv . $tag . $cipher);
+}
+
+function xds_decrypt_secret(string $stored): string
+{
+    $stored = trim($stored);
+    if ($stored === '') {
+        return '';
+    }
+    if (!str_starts_with($stored, 'enc:v1:')) {
+        return $stored;
+    }
+    $key = xds_app_encryption_key();
+    if ($key === null || !function_exists('openssl_decrypt')) {
+        return '';
+    }
+    $raw = base64_decode(substr($stored, 7), true);
+    if ($raw === false || strlen($raw) < 29) {
+        return '';
+    }
+    $iv     = substr($raw, 0, 12);
+    $tag    = substr($raw, 12, 16);
+    $cipher = substr($raw, 28);
+    $plain  = openssl_decrypt($cipher, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
+    return $plain === false ? '' : $plain;
+}
+
+function xds_mask_secret(string $plaintext): string
+{
+    $plaintext = trim($plaintext);
+    if ($plaintext === '') {
+        return '';
+    }
+    $len = strlen($plaintext);
+    if ($len <= 4) {
+        return str_repeat('•', 8);
+    }
+    return str_repeat('•', 8) . substr($plaintext, -4);
+}
+
+function xds_normalize_currency(string $currency): ?string
+{
+    $upper = strtoupper(trim($currency));
+    if ($upper === 'USD') {
+        return 'USD';
+    }
+    if ($upper === 'ZIG' || $upper === 'ZWG') {
+        return 'ZiG';
+    }
+    return null;
+}
+
+/**
+ * Returns active Paynow merchant credentials for 'USD' or 'ZiG', or null if inactive/unconfigured.
+ * Environment overrides (XDS_PAYNOW_USD_ID / XDS_PAYNOW_USD_KEY, XDS_PAYNOW_ZIG_ID / XDS_PAYNOW_ZIG_KEY)
+ * take precedence over database rows when both ID and Key are present.
+ */
+function xds_get_paynow_config(string $currency, bool $requireActive = true): ?array
+{
+    $cur = xds_normalize_currency($currency);
+    if ($cur === null) {
+        return null;
+    }
+
+    $envPrefix = $cur === 'USD' ? 'XDS_PAYNOW_USD' : 'XDS_PAYNOW_ZIG';
+    $envId     = trim((string)(getenv($envPrefix . '_ID') ?: ''));
+    $envKey    = trim((string)(getenv($envPrefix . '_KEY') ?: ''));
+    $envEmail  = trim((string)(getenv($envPrefix . '_EMAIL') ?: 'info@xds.co.zw'));
+    $envMode   = strtolower(trim((string)(getenv($envPrefix . '_MODE') ?: 'live'))) === 'test' ? 'test' : 'live';
+
+    if ($envId !== '' && $envKey !== '') {
+        return [
+            'currency'        => $cur,
+            'integration_id'  => $envId,
+            'integration_key' => $envKey,
+            'merchant_email'  => $envEmail,
+            'mode'            => $envMode,
+            'is_active'       => 1,
+            'source'          => 'env',
+        ];
+    }
+
+    $pdo = xds_db();
+    if ($pdo === null) {
+        return null;
+    }
+
+    try {
+        $sql = 'SELECT * FROM `paynow_settings` WHERE `currency` = :cur';
+        if ($requireActive) {
+            $sql .= ' AND `is_active` = 1';
+        }
+        $sql .= ' LIMIT 1';
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute([':cur' => $cur]);
+        $row = $stmt->fetch();
+        if (!is_array($row) || empty($row)) {
+            return null;
+        }
+
+        $id  = trim((string)($row['integration_id'] ?? ''));
+        $key = xds_decrypt_secret((string)($row['integration_key'] ?? ''));
+        if ($id === '' || $key === '') {
+            return null;
+        }
+
+        return [
+            'id'              => (int)$row['id'],
+            'currency'        => $cur,
+            'integration_id'  => $id,
+            'integration_key' => $key,
+            'merchant_email'  => trim((string)($row['merchant_email'] ?? 'info@xds.co.zw')),
+            'mode'            => ($row['mode'] ?? 'test') === 'live' ? 'live' : 'test',
+            'is_active'       => (int)($row['is_active'] ?? 0),
+            'source'          => 'db',
+        ];
+    } catch (Throwable $e) {
+        error_log('[XDS Paynow Config] ' . $e->getMessage());
+        return null;
+    }
+}
+
+/**
+ * Returns both USD & ZiG Paynow setting rows for CMS display (masked by default).
+ */
+function xds_get_all_paynow_settings(bool $masked = true): array
+{
+    $rows = [];
+    $pdo = xds_db();
+    if ($pdo !== null) {
+        try {
+            $stmt = $pdo->query('SELECT * FROM `paynow_settings` ORDER BY FIELD(`currency`, "USD", "ZiG")');
+            $rows = $stmt ? $stmt->fetchAll() : [];
+        } catch (Throwable $e) {
+            error_log('[XDS Paynow Settings] ' . $e->getMessage());
+        }
+    }
+
+    if (empty($rows)) {
+        $rows = xds_defaults('paynow_settings');
+    }
+
+    $out = [];
+    foreach ($rows as $row) {
+        $cur = $row['currency'] ?? 'USD';
+        $plainKey = xds_decrypt_secret((string)($row['integration_key'] ?? ''));
+        $envPrefix = $cur === 'USD' ? 'XDS_PAYNOW_USD' : 'XDS_PAYNOW_ZIG';
+        $envOverride = trim((string)(getenv($envPrefix . '_ID') ?: '')) !== '' && trim((string)(getenv($envPrefix . '_KEY') ?: '')) !== '';
+
+        $item = [
+            'id'             => (int)($row['id'] ?? 0),
+            'currency'       => $cur,
+            'integration_id' => (string)($row['integration_id'] ?? ''),
+            'merchant_email' => (string)($row['merchant_email'] ?? 'info@xds.co.zw'),
+            'mode'           => ($row['mode'] ?? 'test') === 'live' ? 'live' : 'test',
+            'is_active'      => (int)($row['is_active'] ?? 0),
+            'has_key'        => $plainKey !== '' || $envOverride,
+            'env_override'   => $envOverride,
+            'updated_at'     => $row['updated_at'] ?? null,
+        ];
+        if ($masked) {
+            $item['integration_key_masked'] = $plainKey !== '' ? xds_mask_secret($plainKey) : '';
+        } else {
+            $item['integration_key'] = $plainKey;
+        }
+        $out[] = $item;
+    }
+
+    return $out;
+}
+
+function xds_get_active_paynow_currencies(): array
+{
+    $currencies = [];
+    foreach (['USD', 'ZiG'] as $cur) {
+        if (xds_get_paynow_config($cur, true) !== null) {
+            $currencies[] = $cur;
+        }
+    }
+    return $currencies;
+}
+
+/**
+ * Loads active CMS-managed billable bureau services (Credit, Commercial, Agricultural, Bundles).
+ * Note: E Check is a separate external service and intentionally excluded.
+ */
+function xds_get_billable_services(?string $audience = null, ?string $category = null, bool $activeOnly = true): array
+{
+    $pdo = xds_db();
+    if ($pdo !== null) {
+        try {
+            $where = [];
+            $params = [];
+            if ($activeOnly) {
+                $where[] = '`is_active` = 1';
+            }
+            if ($audience !== null && in_array($audience, ['public', 'subscriber'], true)) {
+                $where[] = '(`target_audience` = :aud OR `target_audience` = "both")';
+                $params[':aud'] = $audience;
+            }
+            if ($category !== null && in_array($category, ['credit', 'commercial', 'agricultural', 'bundle'], true)) {
+                $where[] = '`category` = :cat';
+                $params[':cat'] = $category;
+            }
+            $whereSql = !empty($where) ? ('WHERE ' . implode(' AND ', $where)) : '';
+            $stmt = $pdo->prepare("SELECT * FROM `billable_services` {$whereSql} ORDER BY `sort_order` ASC, `id` ASC");
+            $stmt->execute($params);
+            return $stmt->fetchAll();
+        } catch (Throwable $e) {
+            error_log('[XDS Billable Services] Fallback: ' . $e->getMessage());
+        }
+    }
+
+    $all = xds_defaults('billable_services');
+    return array_values(array_filter($all, static function (array $row) use ($audience, $category, $activeOnly): bool {
+        if ($activeOnly && (int)($row['is_active'] ?? 1) !== 1) {
+            return false;
+        }
+        if ($audience !== null && in_array($audience, ['public', 'subscriber'], true)) {
+            $t = $row['target_audience'] ?? 'both';
+            if ($t !== $audience && $t !== 'both') {
+                return false;
+            }
+        }
+        if ($category !== null && in_array($category, ['credit', 'commercial', 'agricultural', 'bundle'], true)) {
+            if (($row['category'] ?? '') !== $category) {
+                return false;
+            }
+        }
+        return true;
+    }));
+}
+

@@ -137,9 +137,47 @@ if ($method === 'GET') {
         ];
     }
 
-    $newInquiries = count(array_filter($inquiries, static fn($i) => ($i['status'] ?? '') === 'new'));
+    $paynowSettings   = xds_get_all_paynow_settings(true);
+    $billableServices = xds_get_billable_services(null, null, false);
+    $orders           = [];
+    $transactions     = [];
+
+    if ($pdo !== null) {
+        try {
+            $orders = $pdo->query(
+                'SELECT * FROM `service_orders` ORDER BY `created_at` DESC LIMIT 100'
+            )->fetchAll();
+            $transactions = $pdo->query(
+                'SELECT t.*, o.`order_reference`, o.`customer_name`, o.`customer_email`
+                 FROM `paynow_transactions` t
+                 LEFT JOIN `service_orders` o ON o.`id` = t.`order_id`
+                 ORDER BY t.`created_at` DESC
+                 LIMIT 100'
+            )->fetchAll();
+        } catch (Throwable $e) {
+            // Gracefully tolerate databases not yet migrated with billing tables
+            error_log('[XDS CMS Billing Bootstrap] ' . $e->getMessage());
+        }
+    }
+
+    $newInquiries   = count(array_filter($inquiries, static fn($i) => ($i['status'] ?? '') === 'new'));
     $activeArticles = count(array_filter($articles, static fn($a) => (int)($a['is_active'] ?? 1) === 1));
-    $activeFaqs = count(array_filter($faqs, static fn($f) => (int)($f['is_active'] ?? 1) === 1));
+    $activeFaqs     = count(array_filter($faqs, static fn($f) => (int)($f['is_active'] ?? 1) === 1));
+    $paidOrders     = count(array_filter($orders, static fn($o) => ($o['status'] ?? '') === 'paid'));
+    $pendingOrders  = count(array_filter($orders, static fn($o) => ($o['status'] ?? '') === 'pending'));
+    $activeServices = count(array_filter($billableServices, static fn($s) => (int)($s['is_active'] ?? 1) === 1));
+
+    $revenueUsd = 0.0;
+    $revenueZig = 0.0;
+    foreach ($orders as $ord) {
+        if (in_array((string)($ord['status'] ?? ''), ['paid', 'fulfilled'], true)) {
+            if (($ord['currency'] ?? 'USD') === 'USD') {
+                $revenueUsd += (float)$ord['total_amount'];
+            } else {
+                $revenueZig += (float)$ord['total_amount'];
+            }
+        }
+    }
 
     xds_json_response([
         'ok'           => true,
@@ -160,6 +198,12 @@ if ($method === 'GET') {
             'inquiries_total' => count($inquiries),
             'inquiries_new'   => $newInquiries,
             'users_total'     => count($users),
+            'orders_total'    => count($orders),
+            'orders_paid'     => $paidOrders,
+            'orders_pending'  => $pendingOrders,
+            'services_active' => $activeServices,
+            'revenue_usd'     => number_format($revenueUsd, 2, '.', ''),
+            'revenue_zig'     => number_format($revenueZig, 2, '.', ''),
         ],
         'pages' => [
             'system'         => $system,
@@ -176,6 +220,14 @@ if ($method === 'GET') {
         'inquiries' => $inquiries,
         'users'     => $users,
         'activity'  => $activity,
+        'billing'   => [
+            'paynow_settings'    => $paynowSettings,
+            'billable_services'  => $billableServices,
+            'orders'             => $orders,
+            'transactions'       => $transactions,
+            'encryption_enabled' => xds_app_encryption_key() !== null,
+            'webhook_url'        => SITE_ORIGIN . xds_url('inc/paynow/webhook.php'),
+        ],
     ]);
 }
 
@@ -889,12 +941,216 @@ try {
             xds_log_cms_activity('Users', 'delete', "Removed user account #{$id}");
             xds_json_response(['ok' => true, 'message' => 'Portal user removed.']);
 
+        // ---------------------------------------------------------------------
+        // 13. Paynow Gateway Settings (`paynow_settings`) — Super Admin Only
+        // ---------------------------------------------------------------------
+        case 'save_paynow_settings':
+            if (!xds_is_super_admin()) {
+                xds_json_response([
+                    'ok'      => false,
+                    'message' => 'Only Administrators (role = admin) can modify Paynow merchant keys.',
+                ], 403);
+            }
+
+            $currency = xds_normalize_currency((string)($input['currency'] ?? ''));
+            if ($currency === null) {
+                xds_json_response(['ok' => false, 'message' => 'Currency must be USD or ZiG.'], 422);
+            }
+
+            $integrationId  = trim((string)($input['integration_id'] ?? ''));
+            $integrationKey = trim((string)($input['integration_key'] ?? ''));
+            $merchantEmail  = trim((string)($input['merchant_email'] ?? 'info@xds.co.zw'));
+            $mode           = strtolower(trim((string)($input['mode'] ?? 'test'))) === 'live' ? 'live' : 'test';
+            $isActive       = !empty($input['is_active']) ? 1 : 0;
+
+            if ($merchantEmail !== '' && !filter_var($merchantEmail, FILTER_VALIDATE_EMAIL)) {
+                xds_json_response(['ok' => false, 'message' => 'Enter a valid Paynow merchant account email.'], 422);
+            }
+
+            // Preserve existing integration_key when left blank or masked
+            $existingStmt = $db->prepare('SELECT `integration_key` FROM `paynow_settings` WHERE `currency` = :cur LIMIT 1');
+            $existingStmt->execute([':cur' => $currency]);
+            $existingKey = (string)($existingStmt->fetchColumn() ?: '');
+
+            $isMaskedInput = str_contains($integrationKey, '•') || preg_match('/^\*{4,}$/', $integrationKey) === 1;
+            $storedKey = ($integrationKey !== '' && !$isMaskedInput)
+                ? xds_encrypt_secret($integrationKey)
+                : $existingKey;
+
+            if ($isActive === 1 && ($integrationId === '' || $storedKey === '')) {
+                xds_json_response([
+                    'ok'      => false,
+                    'message' => "Enter both Integration ID and Integration Key before activating {$currency} payments.",
+                ], 422);
+            }
+
+            $stmt = $db->prepare(
+                'INSERT INTO `paynow_settings` (`currency`, `integration_id`, `integration_key`, `merchant_email`, `mode`, `is_active`)
+                 VALUES (:cur, :iid, :ikey, :memail, :mode, :act)
+                 ON DUPLICATE KEY UPDATE
+                   `integration_id` = VALUES(`integration_id`),
+                   `integration_key` = VALUES(`integration_key`),
+                   `merchant_email` = VALUES(`merchant_email`),
+                   `mode` = VALUES(`mode`),
+                   `is_active` = VALUES(`is_active`)'
+            );
+            $stmt->execute([
+                ':cur'    => $currency,
+                ':iid'    => $integrationId,
+                ':ikey'   => $storedKey,
+                ':memail' => $merchantEmail ?: 'info@xds.co.zw',
+                ':mode'   => $mode,
+                ':act'    => $isActive,
+            ]);
+
+            xds_log_cms_activity(
+                'Billing',
+                'update_gateway',
+                sprintf('Updated Paynow %s gateway (%s, %s)', $currency, $mode, $isActive ? 'Active' : 'Disabled')
+            );
+            xds_json_response(['ok' => true, 'message' => "Paynow {$currency} gateway settings saved."]);
+
+        // ---------------------------------------------------------------------
+        // 14. Billable Bureau Services CRUD (`billable_services`)
+        //     Note: Scoped strictly to credit, commercial, agricultural & bundle
+        // ---------------------------------------------------------------------
+        case 'save_billable_service':
+            $id          = (int)($input['id'] ?? 0);
+            $code        = strtoupper(preg_replace('/[^A-Z0-9_-]/i', '', trim((string)($input['service_code'] ?? ''))) ?: '');
+            $category    = strtolower(trim((string)($input['category'] ?? 'credit')));
+            $title       = trim((string)($input['title'] ?? ''));
+            $description = trim((string)($input['description'] ?? ''));
+            $priceUsd    = max(0.0, round((float)($input['price_usd'] ?? 0), 2));
+            $priceZig    = max(0.0, round((float)($input['price_zig'] ?? 0), 2));
+            $audience    = strtolower(trim((string)($input['target_audience'] ?? 'both')));
+            $sortOrder   = max(0, (int)($input['sort_order'] ?? 0));
+            $isActive    = !empty($input['is_active']) ? 1 : 0;
+
+            if ($code === '' || $title === '' || $description === '') {
+                xds_json_response(['ok' => false, 'message' => 'Service code, title, and description are required.'], 422);
+            }
+            if (!in_array($category, ['credit', 'commercial', 'agricultural', 'bundle'], true)) {
+                xds_json_response(['ok' => false, 'message' => 'Category must be credit, commercial, agricultural, or bundle.'], 422);
+            }
+            if (!in_array($audience, ['public', 'subscriber', 'both'], true)) {
+                xds_json_response(['ok' => false, 'message' => 'Target audience must be public, subscriber, or both.'], 422);
+            }
+            if ($priceUsd <= 0 && $priceZig <= 0) {
+                xds_json_response(['ok' => false, 'message' => 'Specify a price greater than 0 in USD and/or ZiG.'], 422);
+            }
+
+            if ($id > 0) {
+                $stmt = $db->prepare(
+                    'UPDATE `billable_services`
+                     SET `service_code` = :code, `category` = :cat, `title` = :title, `description` = :desc,
+                         `price_usd` = :pusd, `price_zig` = :pzig, `target_audience` = :aud,
+                         `sort_order` = :sort, `is_active` = :act
+                     WHERE `id` = :id'
+                );
+                $stmt->execute([
+                    ':code' => $code, ':cat' => $category, ':title' => $title, ':desc' => substr($description, 0, 320),
+                    ':pusd' => number_format($priceUsd, 2, '.', ''), ':pzig' => number_format($priceZig, 2, '.', ''),
+                    ':aud' => $audience, ':sort' => $sortOrder, ':act' => $isActive, ':id' => $id,
+                ]);
+                xds_log_cms_activity('Billing', 'update_service', "Updated billable service {$code}: {$title}");
+                xds_json_response(['ok' => true, 'id' => $id, 'message' => 'Billable service updated.']);
+            } else {
+                $stmt = $db->prepare(
+                    'INSERT INTO `billable_services`
+                        (`service_code`, `category`, `title`, `description`, `price_usd`, `price_zig`, `target_audience`, `sort_order`, `is_active`)
+                     VALUES (:code, :cat, :title, :desc, :pusd, :pzig, :aud, :sort, :act)'
+                );
+                $stmt->execute([
+                    ':code' => $code, ':cat' => $category, ':title' => $title, ':desc' => substr($description, 0, 320),
+                    ':pusd' => number_format($priceUsd, 2, '.', ''), ':pzig' => number_format($priceZig, 2, '.', ''),
+                    ':aud' => $audience, ':sort' => $sortOrder, ':act' => $isActive,
+                ]);
+                $newId = (int)$db->lastInsertId();
+                xds_log_cms_activity('Billing', 'create_service', "Added billable service {$code}: {$title}");
+                xds_json_response(['ok' => true, 'id' => $newId, 'message' => 'Billable service created.']);
+            }
+
+        case 'delete_billable_service':
+            $id = (int)($input['id'] ?? 0);
+            if ($id <= 0) {
+                xds_json_response(['ok' => false, 'message' => 'Invalid service ID.'], 422);
+            }
+            $db->prepare('DELETE FROM `billable_services` WHERE `id` = :id')->execute([':id' => $id]);
+            xds_log_cms_activity('Billing', 'delete_service', "Deleted billable service #{$id}");
+            xds_json_response(['ok' => true, 'message' => 'Billable service deleted.']);
+
+        // ---------------------------------------------------------------------
+        // 15. Service Orders Management & Manual Paynow Re-Poll
+        // ---------------------------------------------------------------------
+        case 'update_order_status':
+            $id     = (int)($input['id'] ?? 0);
+            $status = strtolower(trim((string)($input['status'] ?? '')));
+            $notes  = trim((string)($input['fulfillment_notes'] ?? ''));
+
+            if ($id <= 0 || !in_array($status, ['pending', 'paid', 'fulfilled', 'cancelled', 'refunded'], true)) {
+                xds_json_response(['ok' => false, 'message' => 'Invalid order ID or status.'], 422);
+            }
+
+            $stmt = $db->prepare(
+                'UPDATE `service_orders`
+                 SET `status` = :st,
+                     `fulfillment_notes` = :notes,
+                     `paid_at` = CASE WHEN :st2 IN ("paid", "fulfilled") AND `paid_at` IS NULL THEN CURRENT_TIMESTAMP ELSE `paid_at` END
+                 WHERE `id` = :id'
+            );
+            $stmt->execute([
+                ':st'    => $status,
+                ':st2'   => $status,
+                ':notes' => $notes !== '' ? $notes : null,
+                ':id'    => $id,
+            ]);
+            xds_log_cms_activity('Billing', 'order_status', "Marked order #{$id} as {$status}");
+            xds_json_response(['ok' => true, 'message' => "Order status updated to {$status}."]);
+
+        case 'recheck_transaction':
+            require_once dirname(__DIR__) . '/paynow/Service.php';
+            $txId = (int)($input['id'] ?? 0);
+            if ($txId <= 0) {
+                xds_json_response(['ok' => false, 'message' => 'Invalid transaction ID.'], 422);
+            }
+
+            $txStmt = $db->prepare('SELECT * FROM `paynow_transactions` WHERE `id` = :id LIMIT 1');
+            $txStmt->execute([':id' => $txId]);
+            $tx = $txStmt->fetch();
+            if (!is_array($tx) || empty($tx['poll_url'])) {
+                xds_json_response(['ok' => false, 'message' => 'Transaction or poll URL not found.'], 404);
+            }
+
+            $gwConfig = xds_get_paynow_config((string)$tx['currency'], false);
+            if ($gwConfig === null) {
+                xds_json_response(['ok' => false, 'message' => "Paynow {$tx['currency']} key is not configured."], 422);
+            }
+
+            $client  = new XdsPaynowClient((string)$gwConfig['integration_id'], (string)$gwConfig['integration_key']);
+            $pollRes = $client->pollStatus((string)$tx['poll_url']);
+            if (!$pollRes['ok']) {
+                xds_json_response(['ok' => false, 'message' => (string)($pollRes['error'] ?? 'Could not poll Paynow.')], 502);
+            }
+
+            $actor = (xds_current_user()['full_name'] ?? 'Admin') . ' (Manual Sync)';
+            $final = xds_paynow_finalize_from_poll($db, $txId, $pollRes, $actor);
+            if (!$final['ok']) {
+                xds_json_response(['ok' => false, 'message' => (string)($final['message'] ?? 'Sync failed.')], 500);
+            }
+
+            xds_json_response([
+                'ok'           => true,
+                'tx_status'    => $final['tx_status'],
+                'order_status' => $final['order_status'],
+                'message'      => "Paynow status synced: {$final['tx_status']} (Order: {$final['order_status']}).",
+            ]);
+
         default:
             xds_json_response(['ok' => false, 'message' => 'Unknown CMS action.'], 400);
     }
 } catch (PDOException $e) {
     if ((string)$e->getCode() === '23000') {
-        xds_json_response(['ok' => false, 'message' => 'Duplicate entry (slug or email already exists).'], 409);
+        xds_json_response(['ok' => false, 'message' => 'Duplicate entry (code, slug, or email already exists).'], 409);
     }
     error_log('[XDS CMS Error] ' . $e->getMessage());
     xds_json_response(['ok' => false, 'message' => 'Database error while saving changes.'], 500);

@@ -43,9 +43,11 @@ function xds_render_seo_tags(array $seo, array $system): void
         : CANONICAL_ORIGIN . '/assets/images/' . rawurlencode(basename((string)($seo['og_image_file'] ?? 'hero-home.webp')));
     $schemas     = $seo['schemas'] ?? [xds_seo_organization_schema($system)];
 
+    $robots      = $seo['robots'] ?? 'index, follow';
+
     echo '<title>' . e($title) . "</title>\n";
     echo '  <meta name="description" content="' . e($description) . "\">\n";
-    echo '  <meta name="robots" content="index, follow">' . "\n";
+    echo '  <meta name="robots" content="' . e($robots) . "\">\n";
     echo '  <link rel="canonical" href="' . e($canonical) . "\">\n";
 
     echo '  <meta property="og:site_name" content="' . e($system['site_name']) . "\">\n";
@@ -80,6 +82,7 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
         echo "Disallow: /cms/\n";
         echo "Disallow: /portal/\n";
         echo "Disallow: /credit-portal/\n";
+        echo "Disallow: /payment/\n";
         echo "Disallow: /database/\n";
         echo "Disallow: /ref-images/\n\n";
         echo 'Sitemap: ' . xds_canonical('sitemap.xml') . "\n";

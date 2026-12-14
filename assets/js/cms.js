@@ -20,6 +20,7 @@
     articles: 'Articles & Insights',
     faqs: 'Frequently Asked Questions',
     inquiries: 'Inquiries & Contact Page',
+    billing: 'Billing & Paynow',
     system: 'Site Settings & Portals',
     users: 'Portal Users',
   };
@@ -29,6 +30,7 @@
   const routes = cfg.routes || {
     dashboard: (cfg.basePath || '/') + 'cms/',
     inquiries: (cfg.basePath || '/') + 'cms/contact/',
+    billing: (cfg.basePath || '/') + 'cms/billing/',
     home: (cfg.basePath || '/') + 'cms/home/',
     about: (cfg.basePath || '/') + 'cms/about/',
     credit: (cfg.basePath || '/') + 'cms/products/credit-information/',
@@ -43,6 +45,8 @@
   };
   let inquiryFilter = 'all';
   let inquiryTab = 'inbox';
+  let billingTab = 'orders';
+  let orderFilter = 'all';
 
   function esc(val) {
     return String(val ?? '')
@@ -213,9 +217,11 @@
     if (!state) return;
     const k = state.kpis || {};
     const bInq = document.getElementById('nav-badge-inquiries');
+    const bOrd = document.getElementById('nav-badge-orders');
     const bArt = document.getElementById('nav-badge-articles');
     const bFaq = document.getElementById('nav-badge-faqs');
     if (bInq) bInq.textContent = k.inquiries_new || k.inquiries_total || 0;
+    if (bOrd) bOrd.textContent = k.orders_paid || k.orders_total || 0;
     if (bArt) bArt.textContent = k.articles_total || 0;
     if (bFaq) bFaq.textContent = k.faqs_total || 0;
 
@@ -1440,6 +1446,9 @@
     workspace.innerHTML = `
       <div class="cms-page-head">
         <div><h1>Site Settings &amp; Portals</h1></div>
+        <a href="${esc(routes.billing)}" class="cms-btn cms-btn-ghost cms-btn-sm">
+          <i data-lucide="credit-card"></i><span>Billing &amp; Paynow Keys</span>
+        </a>
       </div>
       <form id="cms-form-system">
         <div class="cms-card">
@@ -1642,6 +1651,495 @@
     });
   }
 
+  // ===========================================================================
+  // VIEW 13: Billing & Paynow Gateway (`service_orders`, `paynow_transactions`,
+  //          `billable_services`, `paynow_settings`)
+  // ===========================================================================
+  function orderStatusBadge(status) {
+    const map = {
+      paid: 'cms-badge-lime',
+      fulfilled: 'cms-badge-indigo',
+      pending: 'cms-badge-amber',
+      refunded: 'cms-badge-muted',
+      cancelled: 'cms-badge-muted',
+    };
+    return `<span class="cms-badge ${map[status] || 'cms-badge-muted'}">${esc(status || 'pending')}</span>`;
+  }
+
+  function renderBillingView() {
+    const b = state.billing || {};
+    const k = state.kpis || {};
+    const orders = b.orders || [];
+    const txs = b.transactions || [];
+    const services = b.billable_services || [];
+    const gateways = b.paynow_settings || [];
+    const isSuperAdmin = Boolean(cfg.isSuperAdmin || (cfg.user && cfg.user.role === 'admin'));
+    const webhookUrl = b.webhook_url || cfg.webhookUrl || '';
+
+    const filteredOrders = orderFilter === 'all' ? orders : orders.filter((o) => o.status === orderFilter);
+
+    workspace.innerHTML = `
+      <div class="cms-page-head">
+        <div>
+          <h1>Billing &amp; Paynow Gateway</h1>
+          <p>Manage bureau service orders, Paynow Zimbabwe transaction logs, USD/ZiG service pricing, and merchant credentials.</p>
+        </div>
+        <button type="button" class="cms-btn cms-btn-lime cms-btn-sm" id="btn-new-billable-svc">
+          <i data-lucide="plus"></i><span>Add Billable Service</span>
+        </button>
+      </div>
+
+      <div class="cms-kpi-grid" style="margin-bottom:20px;">
+        <div class="cms-kpi-card">
+          <div class="cms-kpi-top"><span class="cms-kpi-icon"><i data-lucide="dollar-sign"></i></span><span>Settled USD</span></div>
+          <div class="cms-kpi-value">$${esc(k.revenue_usd || '0.00')}</div>
+          <div class="cms-kpi-sub">Paid &amp; fulfilled USD orders</div>
+        </div>
+        <div class="cms-kpi-card">
+          <div class="cms-kpi-top"><span class="cms-kpi-icon"><i data-lucide="coins"></i></span><span>Settled ZiG</span></div>
+          <div class="cms-kpi-value">ZiG ${esc(k.revenue_zig || '0.00')}</div>
+          <div class="cms-kpi-sub">Paid &amp; fulfilled ZiG orders</div>
+        </div>
+        <div class="cms-kpi-card">
+          <div class="cms-kpi-top"><span class="cms-kpi-icon"><i data-lucide="shopping-bag"></i></span><span>Paid Orders</span></div>
+          <div class="cms-kpi-value">${esc(k.orders_paid || 0)}</div>
+          <div class="cms-kpi-sub">${esc(k.orders_pending || 0)} pending &bull; ${esc(k.orders_total || 0)} total</div>
+        </div>
+        <div class="cms-kpi-card">
+          <div class="cms-kpi-top"><span class="cms-kpi-icon"><i data-lucide="package"></i></span><span>Active Services</span></div>
+          <div class="cms-kpi-value">${esc(k.services_active || 0)}</div>
+          <div class="cms-kpi-sub">Credit, Commercial, Agro &amp; Bundles</div>
+        </div>
+      </div>
+
+      <div class="cms-tabs">
+        <button type="button" class="cms-tab-btn ${billingTab === 'orders' ? 'is-active' : ''}" data-bill-tab="orders">Orders (${orders.length})</button>
+        <button type="button" class="cms-tab-btn ${billingTab === 'transactions' ? 'is-active' : ''}" data-bill-tab="transactions">Paynow Logs (${txs.length})</button>
+        <button type="button" class="cms-tab-btn ${billingTab === 'services' ? 'is-active' : ''}" data-bill-tab="services">Billable Services (${services.length})</button>
+        <button type="button" class="cms-tab-btn ${billingTab === 'gateways' ? 'is-active' : ''}" data-bill-tab="gateways">Gateway Keys (USD / ZiG)</button>
+      </div>
+
+      ${billingTab === 'orders' ? `
+        <div class="cms-card">
+          <div class="cms-card-header">
+            <div><h2>Bureau Service Orders</h2><p>Paid orders automatically create an in-review entry in Contact &amp; Inquiries.</p></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${['all', 'pending', 'paid', 'fulfilled', 'cancelled', 'refunded'].map((st) => `
+                <button type="button" class="cms-btn cms-btn-sm ${orderFilter === st ? 'cms-btn-indigo' : 'cms-btn-ghost'}" data-ord-filter="${st}">${esc(st)}</button>
+              `).join('')}
+            </div>
+          </div>
+          <div class="cms-table-wrap">
+            <table class="cms-table">
+              <thead><tr><th>Reference</th><th>Customer</th><th>Services</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody>
+                ${filteredOrders.length ? filteredOrders.map((ord) => {
+                  const oItems = parseJson(ord.items_snapshot_json, []);
+                  const summary = oItems.map((i) => `${i.quantity > 1 ? i.quantity + 'x ' : ''}${i.title}`).join(', ');
+                  return `
+                    <tr>
+                      <td>
+                        <strong>${esc(ord.order_reference)}</strong>
+                        <div style="font-size:0.74rem;color:var(--cms-muted);">${esc(ord.source_page || '')} &middot; ${esc(ord.created_at || '')}</div>
+                      </td>
+                      <td>
+                        <strong>${esc(ord.customer_name)}</strong>
+                        <div style="font-size:0.78rem;color:var(--cms-muted);">${esc(ord.customer_email)}</div>
+                      </td>
+                      <td style="max-width:240px;">${esc(summary || '—')}</td>
+                      <td><strong>${esc(ord.currency)} ${esc(Number(ord.total_amount || 0).toFixed(2))}</strong></td>
+                      <td>${orderStatusBadge(ord.status)}</td>
+                      <td style="white-space:nowrap;">
+                        <button type="button" class="cms-btn cms-btn-ghost cms-btn-sm" data-open-order="${ord.id}">Manage</button>
+                      </td>
+                    </tr>`;
+                }).join('') : `<tr><td colspan="6" style="text-align:center;color:var(--cms-muted);padding:24px;">No orders match this filter.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ''}
+
+      ${billingTab === 'transactions' ? `
+        <div class="cms-card">
+          <div class="cms-card-header">
+            <div><h2>Paynow Transaction Attempts</h2><p>Inspect gateway references, channels, webhook payloads, or manually re-poll Paynow.</p></div>
+          </div>
+          <div class="cms-table-wrap">
+            <table class="cms-table">
+              <thead><tr><th>Tx Reference</th><th>Paynow Ref</th><th>Channel</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody>
+                ${txs.length ? txs.map((tx) => `
+                  <tr>
+                    <td>
+                      <strong>${esc(tx.tx_reference)}</strong>
+                      <div style="font-size:0.76rem;color:var(--cms-muted);">${esc(tx.customer_name || '')} ${tx.payer_phone ? '&middot; ' + esc(tx.payer_phone) : ''}</div>
+                    </td>
+                    <td>${esc(tx.paynow_reference || '—')}</td>
+                    <td><span class="cms-badge cms-badge-indigo">${esc(String(tx.channel || 'web').toUpperCase())}</span></td>
+                    <td><strong>${esc(tx.currency)} ${esc(Number(tx.amount || 0).toFixed(2))}</strong></td>
+                    <td>
+                      <span class="cms-badge ${String(tx.status || '').toLowerCase() === 'paid' ? 'cms-badge-lime' : 'cms-badge-muted'}">${esc(tx.status)}</span>
+                      <div style="font-size:0.72rem;color:var(--cms-muted);">${esc(tx.updated_at || tx.created_at || '')}</div>
+                    </td>
+                    <td style="white-space:nowrap;">
+                      ${tx.poll_url ? `<button type="button" class="cms-btn cms-btn-ghost cms-btn-sm" data-repoll-tx="${tx.id}">Re-poll</button>` : ''}
+                      <button type="button" class="cms-btn cms-btn-ghost cms-btn-sm" data-view-tx="${tx.id}">Log</button>
+                    </td>
+                  </tr>
+                `).join('') : `<tr><td colspan="6" style="text-align:center;color:var(--cms-muted);padding:24px;">No Paynow transactions recorded yet.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ''}
+
+      ${billingTab === 'services' ? `
+        <div class="cms-card">
+          <div class="cms-card-header">
+            <div>
+              <h2>Billable Bureau Services</h2>
+              <p>Prices are enforced server-side during Paynow checkout. E Check is managed separately outside this catalog.</p>
+            </div>
+            <button type="button" class="cms-btn cms-btn-lime cms-btn-sm" id="btn-add-svc-tab"><i data-lucide="plus"></i><span>New Service</span></button>
+          </div>
+          <div class="cms-table-wrap">
+            <table class="cms-table">
+              <thead><tr><th>Code &amp; Title</th><th>Category</th><th>Audience</th><th>USD</th><th>ZiG</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody>
+                ${services.length ? services.map((s) => `
+                  <tr>
+                    <td>
+                      <strong>${esc(s.title)}</strong>
+                      <div style="font-size:0.76rem;color:var(--cms-muted);"><code>${esc(s.service_code)}</code></div>
+                    </td>
+                    <td><span class="cms-badge cms-badge-indigo">${esc(s.category)}</span></td>
+                    <td>${esc(s.target_audience)}</td>
+                    <td><strong>$${esc(Number(s.price_usd || 0).toFixed(2))}</strong></td>
+                    <td><strong>ZiG ${esc(Number(s.price_zig || 0).toFixed(2))}</strong></td>
+                    <td>${Number(s.is_active) === 1 ? '<span class="cms-badge cms-badge-lime">Active</span>' : '<span class="cms-badge cms-badge-muted">Hidden</span>'}</td>
+                    <td style="white-space:nowrap;">
+                      <button type="button" class="cms-btn cms-btn-ghost cms-btn-sm" data-edit-svc="${s.id}">Edit</button>
+                      <button type="button" class="cms-btn cms-btn-danger cms-btn-sm" data-del-svc="${s.id}">Delete</button>
+                    </td>
+                  </tr>
+                `).join('') : `<tr><td colspan="7" style="text-align:center;color:var(--cms-muted);padding:24px;">No billable services configured.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ''}
+
+      ${billingTab === 'gateways' ? `
+        <div class="cms-card" style="margin-bottom:18px;">
+          <div class="cms-card-header">
+            <div>
+              <h2>Paynow Webhook Endpoint (resulturl)</h2>
+              <p>Configure this HTTPS URL in your Paynow Zimbabwe merchant dashboard if required, or verify reachability.</p>
+            </div>
+            <span class="cms-badge ${b.encryption_enabled ? 'cms-badge-lime' : 'cms-badge-amber'}">
+              ${b.encryption_enabled ? 'AES-256-GCM At-Rest Encryption Active' : 'Set XDS_APP_KEY env var for At-Rest Key Encryption'}
+            </span>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <input type="text" class="cms-input" readonly value="${esc(webhookUrl)}" style="flex:1;min-width:260px;font-family:monospace;">
+            <button type="button" class="cms-btn cms-btn-ghost cms-btn-sm" id="btn-copy-webhook"><i data-lucide="copy"></i><span>Copy URL</span></button>
+          </div>
+        </div>
+
+        ${!isSuperAdmin ? `
+          <div class="cms-card">
+            <div class="cms-alert is-visible is-error" style="margin:0;">
+              Gateway credentials are restricted to <strong>Administrator (admin)</strong> accounts. Sign in as an Administrator to manage Paynow USD and ZiG Integration Keys.
+            </div>
+          </div>
+        ` : `
+          <div class="cms-gateway-grid">
+            ${gateways.map((gw) => `
+              <form class="cms-card" data-paynow-gw-form="${esc(gw.currency)}">
+                <div class="cms-card-header">
+                  <div>
+                    <h2>Paynow ${esc(gw.currency)} Merchant</h2>
+                    <p>${gw.env_override ? 'Overridden by server environment variables.' : 'Database-backed merchant integration.'}</p>
+                  </div>
+                  <span class="cms-badge ${Number(gw.is_active) === 1 ? 'cms-badge-lime' : 'cms-badge-muted'}">
+                    ${Number(gw.is_active) === 1 ? 'Active' : 'Disabled'}
+                  </span>
+                </div>
+                <input type="hidden" name="currency" value="${esc(gw.currency)}">
+                <div class="cms-field">
+                  <label>Integration ID</label>
+                  <input class="cms-input" name="integration_id" value="${esc(gw.integration_id || '')}" placeholder="e.g. 12345" autocomplete="off">
+                </div>
+                <div class="cms-field">
+                  <label>Integration Key ${gw.has_key ? `<span style="font-weight:400;color:var(--cms-muted);">(Saved: ${esc(gw.integration_key_masked || '••••••••')})</span>` : ''}</label>
+                  <input type="password" class="cms-input" name="integration_key" value="" placeholder="${gw.has_key ? 'Leave blank to keep existing key' : 'Enter Paynow Integration Key'}" autocomplete="new-password">
+                </div>
+                <div class="cms-form-row-2">
+                  <div class="cms-field">
+                    <label>Merchant Email (Test Mode Auth)</label>
+                    <input type="email" class="cms-input" name="merchant_email" value="${esc(gw.merchant_email || 'info@xds.co.zw')}">
+                  </div>
+                  <div class="cms-field">
+                    <label>Environment Mode</label>
+                    <select class="cms-select" name="mode">
+                      <option value="test" ${gw.mode !== 'live' ? 'selected' : ''}>Test / Sandbox</option>
+                      <option value="live" ${gw.mode === 'live' ? 'selected' : ''}>Live Production</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="cms-field">
+                  <label>Status</label>
+                  <select class="cms-select" name="is_active">
+                    <option value="1" ${Number(gw.is_active) === 1 ? 'selected' : ''}>Active (Accept ${esc(gw.currency)} Payments)</option>
+                    <option value="0" ${Number(gw.is_active) !== 1 ? 'selected' : ''}>Disabled</option>
+                  </select>
+                </div>
+                <button type="submit" class="cms-btn cms-btn-lime">
+                  <i data-lucide="save"></i><span>Save ${esc(gw.currency)} Gateway</span>
+                </button>
+              </form>
+            `).join('')}
+          </div>
+        `}
+      ` : ''}
+    `;
+
+    workspace.querySelectorAll('[data-bill-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        billingTab = btn.getAttribute('data-bill-tab');
+        try { sessionStorage.setItem('xds-cms-billing-tab', billingTab); } catch (e) {}
+        renderBillingView();
+        refreshIcons();
+      });
+    });
+
+    document.getElementById('btn-new-billable-svc')?.addEventListener('click', () => openBillableServiceModal(null));
+    document.getElementById('btn-add-svc-tab')?.addEventListener('click', () => openBillableServiceModal(null));
+
+    workspace.querySelectorAll('[data-ord-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        orderFilter = btn.getAttribute('data-ord-filter');
+        renderBillingView();
+        refreshIcons();
+      });
+    });
+
+    workspace.querySelectorAll('[data-open-order]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ord = orders.find((x) => Number(x.id) === Number(btn.getAttribute('data-open-order')));
+        if (ord) openOrderModal(ord);
+      });
+    });
+
+    workspace.querySelectorAll('[data-repoll-tx]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          const res = await apiPost('recheck_transaction', { id: Number(btn.getAttribute('data-repoll-tx')) });
+          toast(res.message);
+          await reloadState(true);
+        } catch (err) {
+          toast(err.message, true);
+          btn.disabled = false;
+        }
+      });
+    });
+
+    workspace.querySelectorAll('[data-view-tx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tx = txs.find((x) => Number(x.id) === Number(btn.getAttribute('data-view-tx')));
+        if (!tx) return;
+        const rawJson = tx.last_webhook_json
+          ? JSON.stringify(parseJson(tx.last_webhook_json, tx.last_webhook_json), null, 2)
+          : 'No webhook payload recorded yet.';
+        openModal(`Transaction ${tx.tx_reference}`, `
+          <div style="display:grid;gap:10px;font-size:0.88rem;">
+            <div><strong>Order:</strong> ${esc(tx.order_reference || '#' + tx.order_id)} &bull; <strong>Channel:</strong> ${esc(tx.channel)}</div>
+            <div><strong>Paynow Ref:</strong> ${esc(tx.paynow_reference || '—')} &bull; <strong>Status:</strong> ${esc(tx.status)}</div>
+            <div><strong>Amount:</strong> ${esc(tx.currency)} ${esc(tx.amount)} &bull; <strong>Phone:</strong> ${esc(tx.payer_phone || '—')}</div>
+            ${tx.innbucks_code ? `<div><strong>InnBucks Code:</strong> <code>${esc(tx.innbucks_code)}</code> (Expires: ${esc(tx.innbucks_expiry || '—')})</div>` : ''}
+            ${tx.instructions ? `<div><strong>Gateway Instructions:</strong> ${esc(tx.instructions)}</div>` : ''}
+            <div><strong>Last Webhook Payload:</strong></div>
+            <pre style="margin:0;padding:12px;border-radius:8px;background:var(--cms-surface-subtle);border:1px solid var(--cms-border);overflow:auto;max-height:260px;font-size:0.78rem;">${esc(rawJson)}</pre>
+          </div>
+        `);
+      });
+    });
+
+    workspace.querySelectorAll('[data-edit-svc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const svc = services.find((x) => Number(x.id) === Number(btn.getAttribute('data-edit-svc')));
+        if (svc) openBillableServiceModal(svc);
+      });
+    });
+
+    workspace.querySelectorAll('[data-del-svc]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('Delete this billable service from the catalog?')) return;
+        try {
+          const res = await apiPost('delete_billable_service', { id: Number(btn.getAttribute('data-del-svc')) });
+          toast(res.message);
+          await reloadState(true);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    });
+
+    document.getElementById('btn-copy-webhook')?.addEventListener('click', async () => {
+      try {
+        if (navigator.clipboard) await navigator.clipboard.writeText(webhookUrl);
+        toast('Paynow webhook URL copied to clipboard.');
+      } catch (e) {}
+    });
+
+    workspace.querySelectorAll('[data-paynow-gw-form]').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        try {
+          const res = await apiPost('save_paynow_settings', {
+            currency: fd.get('currency'),
+            integration_id: fd.get('integration_id'),
+            integration_key: fd.get('integration_key'),
+            merchant_email: fd.get('merchant_email'),
+            mode: fd.get('mode'),
+            is_active: Number(fd.get('is_active')) === 1,
+          });
+          toast(res.message);
+          await reloadState(true);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    });
+  }
+
+  function openOrderModal(ord) {
+    const items = parseJson(ord.items_snapshot_json, []);
+    const receiptUrl = (cfg.basePath || '/') + 'payment/return/?ref=' + encodeURIComponent(ord.order_reference) + '&token=' + encodeURIComponent(ord.receipt_token || '');
+    openModal(`Order ${ord.order_reference}`, `
+      <form id="cms-modal-order-form" style="display:grid;gap:12px;font-size:0.9rem;">
+        <input type="hidden" name="id" value="${esc(ord.id)}">
+        <div><strong>Customer:</strong> ${esc(ord.customer_name)} &lt;${esc(ord.customer_email)}&gt;</div>
+        <div><strong>Phone / Organization:</strong> ${esc(ord.customer_phone || '—')} &middot; ${esc(ord.organization || '—')}</div>
+        <div><strong>Total:</strong> ${esc(ord.currency)} ${esc(Number(ord.total_amount || 0).toFixed(2))} &middot; <strong>Paid At:</strong> ${esc(ord.paid_at || 'Not paid yet')}</div>
+        <div style="padding:12px;border-radius:8px;background:var(--cms-surface-subtle);border:1px solid var(--cms-border);">
+          <strong style="display:block;margin-bottom:6px;">Ordered Items</strong>
+          ${items.map((it) => `<div>&bull; ${esc(it.quantity)}x ${esc(it.title)} (${esc(it.service_code)}) — ${esc(ord.currency)} ${esc(it.line_total)}</div>`).join('')}
+        </div>
+        ${ord.customer_notes ? `<div style="padding:10px 12px;border-radius:8px;background:var(--cms-surface-subtle);border:1px solid var(--cms-border);white-space:pre-wrap;"><strong>Customer Notes:</strong>\n${esc(ord.customer_notes)}</div>` : ''}
+        <div class="cms-field" style="margin:0;">
+          <label>Order Status</label>
+          <select class="cms-select" name="status">
+            ${['pending', 'paid', 'fulfilled', 'cancelled', 'refunded'].map((st) => `<option value="${st}" ${ord.status === st ? 'selected' : ''}>${esc(st)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="cms-field" style="margin:0;">
+          <label>Internal Fulfillment Notes</label>
+          <textarea class="cms-textarea" rows="3" name="fulfillment_notes" placeholder="Record analyst dispatch notes or report delivery confirmation...">${esc(ord.fulfillment_notes || '')}</textarea>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <a href="${esc(receiptUrl)}" target="_blank" class="cms-btn cms-btn-ghost cms-btn-sm"><i data-lucide="external-link"></i><span>Open Receipt</span></a>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="cms-btn cms-btn-ghost cms-btn-sm" data-close-modal>Cancel</button>
+            <button type="submit" class="cms-btn cms-btn-lime cms-btn-sm"><i data-lucide="save"></i><span>Save Order</span></button>
+          </div>
+        </div>
+      </form>
+    `);
+    const form = document.getElementById('cms-modal-order-form');
+    form.querySelector('[data-close-modal]').addEventListener('click', closeModal);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      try {
+        const res = await apiPost('update_order_status', {
+          id: Number(fd.get('id')),
+          status: fd.get('status'),
+          fulfillment_notes: fd.get('fulfillment_notes'),
+        });
+        toast(res.message);
+        closeModal();
+        await reloadState(true);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+  }
+
+  function openBillableServiceModal(svc) {
+    const isEdit = Boolean(svc && svc.id);
+    openModal(isEdit ? 'Edit Billable Service' : 'Add Billable Service', `
+      <form id="cms-modal-svc-form">
+        <input type="hidden" name="id" value="${esc(svc ? svc.id : 0)}">
+        <div class="cms-form-row-2">
+          <div class="cms-field"><label>Service Code *</label><input class="cms-input" name="service_code" required value="${esc(svc ? svc.service_code : '')}" placeholder="e.g. CR-SELF"></div>
+          <div class="cms-field"><label>Category *</label>
+            <select class="cms-select" name="category">
+              <option value="credit" ${!svc || svc.category === 'credit' ? 'selected' : ''}>Credit Information</option>
+              <option value="commercial" ${svc && svc.category === 'commercial' ? 'selected' : ''}>Commercial Reports</option>
+              <option value="agricultural" ${svc && svc.category === 'agricultural' ? 'selected' : ''}>Agricultural Services</option>
+              <option value="bundle" ${svc && svc.category === 'bundle' ? 'selected' : ''}>Subscriber Bundle</option>
+            </select>
+          </div>
+        </div>
+        <div class="cms-field"><label>Service Title *</label><input class="cms-input" name="title" required value="${esc(svc ? svc.title : '')}" placeholder="e.g. Personal Credit Report"></div>
+        <div class="cms-field"><label>Description *</label><textarea class="cms-textarea" rows="3" name="description" required>${esc(svc ? svc.description : '')}</textarea></div>
+        <div class="cms-form-row-2">
+          <div class="cms-field"><label>Price (USD)</label><input type="number" step="0.01" min="0" class="cms-input" name="price_usd" value="${esc(svc ? svc.price_usd : '0.00')}"></div>
+          <div class="cms-field"><label>Price (ZiG)</label><input type="number" step="0.01" min="0" class="cms-input" name="price_zig" value="${esc(svc ? svc.price_zig : '0.00')}"></div>
+        </div>
+        <div class="cms-form-row-3">
+          <div class="cms-field"><label>Target Audience</label>
+            <select class="cms-select" name="target_audience">
+              <option value="public" ${svc && svc.target_audience === 'public' ? 'selected' : ''}>Public Website</option>
+              <option value="subscriber" ${svc && svc.target_audience === 'subscriber' ? 'selected' : ''}>Credit Portal Subscribers</option>
+              <option value="both" ${!svc || svc.target_audience === 'both' ? 'selected' : ''}>Both</option>
+            </select>
+          </div>
+          <div class="cms-field"><label>Sort Order</label><input type="number" min="0" class="cms-input" name="sort_order" value="${esc(svc ? svc.sort_order : 1)}"></div>
+          <div class="cms-field"><label>Status</label>
+            <select class="cms-select" name="is_active">
+              <option value="1" ${!svc || Number(svc.is_active) === 1 ? 'selected' : ''}>Active</option>
+              <option value="0" ${svc && Number(svc.is_active) === 0 ? 'selected' : ''}>Hidden</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:10px;">
+          <button type="button" class="cms-btn cms-btn-ghost" data-close-modal>Cancel</button>
+          <button type="submit" class="cms-btn cms-btn-lime"><i data-lucide="save"></i><span>${isEdit ? 'Save Service' : 'Create Service'}</span></button>
+        </div>
+      </form>
+    `);
+    const form = document.getElementById('cms-modal-svc-form');
+    form.querySelector('[data-close-modal]').addEventListener('click', closeModal);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      try {
+        const res = await apiPost('save_billable_service', {
+          id: Number(fd.get('id') || 0),
+          service_code: fd.get('service_code'),
+          category: fd.get('category'),
+          title: fd.get('title'),
+          description: fd.get('description'),
+          price_usd: Number(fd.get('price_usd') || 0),
+          price_zig: Number(fd.get('price_zig') || 0),
+          target_audience: fd.get('target_audience'),
+          sort_order: Number(fd.get('sort_order') || 0),
+          is_active: Number(fd.get('is_active')) === 1,
+        });
+        toast(res.message);
+        closeModal();
+        await reloadState(true);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+  }
+
   function renderCurrentView() {
     if (!state) return;
     switch (currentView) {
@@ -1654,6 +2152,7 @@
       case 'articles': renderArticlesManager(); break;
       case 'faqs': renderFaqsManager(); break;
       case 'inquiries': renderInquiriesView(); break;
+      case 'billing': renderBillingView(); break;
       case 'system': renderSystemSettings(); break;
       case 'users': renderUsersManager(); break;
       default: renderDashboard(); break;
@@ -1708,11 +2207,15 @@
     modalEl?.addEventListener('click', (e) => { if (e.target === modalEl) closeModal(); });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
-    // Restore inquiry tab preference if on Contact & Inquiries page
+    // Restore tab preferences
     try {
       const savedInqTab = sessionStorage.getItem('xds-cms-inq-tab');
       if (savedInqTab === 'inbox' || savedInqTab === 'settings') {
         inquiryTab = savedInqTab;
+      }
+      const savedBillTab = sessionStorage.getItem('xds-cms-billing-tab');
+      if (['orders', 'transactions', 'services', 'gateways'].includes(savedBillTab)) {
+        billingTab = savedBillTab;
       }
     } catch (e) {}
 
